@@ -916,6 +916,12 @@ jobs:
               // Archives that were just opened but no tab shows yet: cleanup must not touch them
               private val pinned = HashSet<String>()
 
+              // Used by "Extract here": the archive was opened without a tab, so release it for cleanup
+              fun unpin(inside: File) {
+                  val loc = locate(inside.absolutePath) ?: return
+                  synchronized(this) { pinned.remove(loc.first.key) }
+              }
+
               // The folder "up" from a folder inside an opened archive. At the top of the archive that is the
               // real folder holding the archive file (never the hidden cache folder). null = Home.
               fun parentFor(d: File): File? {
@@ -1803,6 +1809,8 @@ jobs:
               val markedSet by remember { derivedStateOf { marked.toSet() } }
               var clipPaths by remember { mutableStateOf<List<String>>(emptyList()) }
               var clipMove by remember { mutableStateOf(false) }
+              var clipExtract by remember { mutableStateOf(false) }
+              var extractJob by remember { mutableStateOf<ExtractJob?>(null) }
               var contextTarget by remember { mutableStateOf<File?>(null) }
               var renameTarget by remember { mutableStateOf<File?>(null) }
               var deleteTargets by remember { mutableStateOf<List<String>?>(null) }
@@ -1818,10 +1826,16 @@ jobs:
               // Something is marked or waiting to be pasted: the menu button blinks, menu rows get a dot
               val pending = marked.isNotEmpty() || clipPaths.isNotEmpty()
               val cancelLabel = when {
-                  marked.size > 1 -> "Cancel Marks"
-                  marked.isNotEmpty() -> "Cancel Mark"
-                  clipMove -> "Cancel Move"
-                  else -> "Cancel Copy"
+                  marked.size > 1 -> "Cancel Marks (${marked.size})"
+                  marked.isNotEmpty() -> "Cancel Mark (1)"
+                  clipExtract -> "Cancel Extract (${clipPaths.size})"
+                  clipMove -> "Cancel Move (${clipPaths.size})"
+                  else -> "Cancel Copy (${clipPaths.size})"
+              }
+              val pasteLabelText = (if (clipExtract) "Extract here" else if (clipMove) "Move here" else "Paste here") + " (${clipPaths.size})"
+              // Total size of everything marked (folders are counted in the background)
+              val markedTotal by produceState<DetailTotals?>(initialValue = null, key1 = markedSet) {
+                  value = if (markedSet.isEmpty()) null else measurePaths(markedSet.toList(), ListStats.entries)
               }
               val pulseOn = remember { mutableStateOf(false) }
               val holding = contextTarget != null
@@ -1850,6 +1864,7 @@ jobs:
               fun cancelPending() {
                   marked.clear()
                   clipPaths = emptyList()
+                  clipExtract = false
               }
 
               fun afterFileOp() {
@@ -1893,11 +1908,60 @@ jobs:
                   return false
               }
 
+              // Extract each archive into a new folder named after it (inside the folder you are in)
+              fun runExtract(job: ExtractJob) {
+                  var stopped: File? = null
+                  runOp(
+                      title = "Extracting",
+                      after = {
+                          val st = stopped
+                          if (st != null) {
+                              job.needPw = st
+                              extractJob = job
+                          }
+                      }
+                  ) { p ->
+                      var failed = ""
+                      for (a in job.archives) {
+                          if (p.cancelled.get()) break
+                          if (job.done.contains(a.absolutePath)) continue
+                          p.detail = a.name
+                          val r = ArchiveSupport.open(context, a, job.pws[a.absolutePath], p)
+                          val root = r.dest
+                          if (root == null) {
+                              if (r.wrongPassword) {
+                                  job.wrong = job.pws.containsKey(a.absolutePath)
+                                  stopped = a
+                                  return@runOp ""
+                              }
+                              failed = r.message ?: "Couldn't open ${a.name}"
+                              continue
+                          }
+                          val items = ArchiveSupport.virtualList(root)?.map { it.file.absolutePath } ?: emptyList()
+                          val target = FileOps.uniqueTarget(job.dest, archiveBaseName(a.name), true)
+                          target.mkdirs()
+                          val msg = if (items.isEmpty()) "" else FileOps.paste(items, target, false, p)
+                          ArchiveSupport.unpin(root)
+                          if (msg.startsWith("Cancelled") || msg.contains("failed")) failed = msg
+                          job.done.add(a.absolutePath)
+                      }
+                      if (p.cancelled.get()) "Cancelled"
+                      else if (failed.isNotEmpty()) failed
+                      else "Extracted " + (if (job.done.size == 1) "1 archive" else "${job.done.size} archives")
+                  }
+              }
+
               fun doPaste() {
                   val dest = tabs.getOrNull(activeIndex)?.dir ?: return
                   if (archiveBlocked(dest)) return
                   val paths = clipPaths
                   val move = clipMove
+                  if (clipExtract) {
+                      clipPaths = emptyList()
+                      clipExtract = false
+                      runExtract(ExtractJob(paths.map { File(it) }, dest))
+                      return
+                  }
                   clipPaths = emptyList()
                   runOp(if (move) "Moving" else "Copying") { p -> FileOps.paste(paths, dest, move, p) }
               }
@@ -1974,6 +2038,16 @@ jobs:
                       ok = err == null
                       err ?: ""
                   }
+              }
+
+              // The real archive files among these paths (what "Extract" works on)
+              fun archivesIn(paths: List<String>): List<File> {
+                  val entries = ListStats.entries
+                  return paths.filter { p ->
+                      val f = File(p)
+                      val isDir = entries?.firstOrNull { it.file.absolutePath == p }?.isDir ?: f.isDirectory
+                      !isDir && !ArchiveSupport.isVirtualPath(p) && ArchiveSupport.isArchiveName(f.name)
+                  }.map { File(it) }
               }
 
               // Share: only files can be shared (folders are skipped); archive items are extracted first
@@ -2149,6 +2223,10 @@ jobs:
                                   onMenuToggle = { menuOpen = !menuOpen },
                                   onMenuDismiss = { menuOpen = false },
                                   menuPulse = pending,
+                                  centerText = if (tabs.getOrNull(activeIndex)?.dir != null && markedSet.isNotEmpty()) {
+                                      val mt = markedTotal
+                                      "${markedSet.size} marked" + (if (mt != null && !mt.partial) "  ·  " + formatSize(mt.bytes) else "")
+                                  } else null,
                                   subtitle = if (tabs.getOrNull(activeIndex)?.dir != null) ListStats.text else {
                                       val homeCount = StorageRoots.get(context).size
                                       if (homeCount == 1) "1 storage" else "$homeCount storages"
@@ -2163,7 +2241,7 @@ jobs:
                                           }
                                       }
                                       if (activeDir != null && clipPaths.isNotEmpty()) {
-                                          MenuRow(text = if (clipMove) "Move here" else "Paste here", dot = true) {
+                                          MenuRow(text = pasteLabelText, dot = true) {
                                               doPaste()
                                               close()
                                           }
@@ -2409,9 +2487,18 @@ jobs:
                               title = if (multi) "${targets.size} items marked" else ctx.name,
                               isMarked = markedSet.contains(ctx.absolutePath),
                               cancelLabel = if (pending) cancelLabel else null,
-                              pasteLabel = if (clipPaths.isNotEmpty() && tabs.getOrNull(activeIndex)?.dir != null) {
-                                  if (clipMove) "Move here" else "Paste here"
-                              } else null,
+                              pasteLabel = if (clipPaths.isNotEmpty() && tabs.getOrNull(activeIndex)?.dir != null) pasteLabelText else null,
+                              sizeText = if (multi) markedTotal?.takeIf { !it.partial }?.let { formatSize(it.bytes) } else null,
+                              showExtract = archivesIn(targets).isNotEmpty(),
+                              onExtractArchive = {
+                                  contextTarget = null
+                                  val arcs = archivesIn(targets)
+                                  clipPaths = arcs.map { it.absolutePath }
+                                  clipMove = false
+                                  clipExtract = true
+                                  marked.clear()
+                                  Toast.makeText(context, (if (arcs.size == 1) "1 archive" else "${arcs.size} archives") + " ready to extract: open a folder, menu > Extract here", Toast.LENGTH_SHORT).show()
+                              },
                               onRename = {
                                   contextTarget = null
                                   if (!readOnlyBlocked(listOf(ctx))) renameTarget = ctx
@@ -2423,6 +2510,7 @@ jobs:
                               onCopy = {
                                   clipPaths = targets
                                   clipMove = false
+                                  clipExtract = false
                                   marked.clear()
                                   contextTarget = null
                                   Toast.makeText(context, "${FileOps.items(targets.size)} ready to paste", Toast.LENGTH_SHORT).show()
@@ -2432,6 +2520,7 @@ jobs:
                                   if (!readOnlyBlocked(targets.map { File(it) })) {
                                       clipPaths = targets
                                       clipMove = true
+                                      clipExtract = false
                                       marked.clear()
                                       Toast.makeText(context, "${FileOps.items(targets.size)} ready to move", Toast.LENGTH_SHORT).show()
                                   }
@@ -2593,6 +2682,24 @@ jobs:
                               },
                               onDismiss = { archivePrompt = null }
                           )
+                      }
+
+                      // Password for a protected archive that is being extracted
+                      val ej = extractJob
+                      if (ej != null) {
+                          val pf = ej.needPw
+                          if (pf != null) {
+                              PasswordDialog(
+                                  title = pf.name,
+                                  wrong = ej.wrong,
+                                  onConfirm = { pw ->
+                                      ej.pws[pf.absolutePath] = pw
+                                      extractJob = null
+                                      runExtract(ej)
+                                  },
+                                  onDismiss = { extractJob = null }
+                              )
+                          }
                       }
 
                       // Progress popup for every long task (copy, move, delete, zip, open archive)
@@ -3005,6 +3112,7 @@ jobs:
               onMenuDismiss: () -> Unit,
               menuPulse: Boolean = false,
               subtitle: String? = null,
+              centerText: String? = null,
               menuContent: (@Composable (closeMenu: () -> Unit) -> Unit)? = null
           ) {
               val scrollState = rememberScrollState()
@@ -3099,13 +3207,25 @@ jobs:
                   }
               }
               // always drawn (a blank line on Home / while loading) so the header never changes height
-              Text(
-                  text = if (subtitle.isNullOrEmpty()) " " else subtitle,
-                  color = Color.White.copy(alpha = 0.55f),
-                  fontSize = 11.sp,
-                  maxLines = 1,
-                  modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 7.dp)
-              )
+              Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 7.dp)) {
+                  Text(
+                      text = if (subtitle.isNullOrEmpty()) " " else subtitle,
+                      color = Color.White.copy(alpha = 0.55f),
+                      fontSize = 11.sp,
+                      maxLines = 1,
+                      modifier = Modifier.align(Alignment.CenterStart)
+                  )
+                  if (!centerText.isNullOrEmpty()) {
+                      Text(
+                          text = centerText,
+                          color = Color.White.copy(alpha = 0.9f),
+                          fontSize = 11.sp,
+                          fontWeight = FontWeight.Medium,
+                          maxLines = 1,
+                          modifier = Modifier.align(Alignment.Center)
+                      )
+                  }
+              }
               }
           }
 
@@ -4706,6 +4826,9 @@ jobs:
               isMarked: Boolean,
               cancelLabel: String?,
               pasteLabel: String?,
+              sizeText: String?,
+              showExtract: Boolean,
+              onExtractArchive: () -> Unit,
               onRename: () -> Unit,
               onMark: () -> Unit,
               onCopy: () -> Unit,
@@ -4726,15 +4849,29 @@ jobs:
                           .background(Color(0xFF2A2A2A))
                           .padding(vertical = 6.dp)
                   ) {
-                      Text(
-                          text = title,
-                          color = Color.White,
-                          fontWeight = FontWeight.Bold,
-                          fontSize = 16.sp,
-                          maxLines = 2,
-                          overflow = TextOverflow.Ellipsis,
-                          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                      )
+                      Row(
+                          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          Text(
+                              text = title,
+                              color = Color.White,
+                              fontWeight = FontWeight.Bold,
+                              fontSize = 16.sp,
+                              maxLines = 2,
+                              overflow = TextOverflow.Ellipsis,
+                              modifier = Modifier.weight(1f)
+                          )
+                          if (sizeText != null) {
+                              Text(
+                                  text = sizeText,
+                                  color = Color.White.copy(alpha = 0.6f),
+                                  fontSize = 13.sp,
+                                  maxLines = 1,
+                                  modifier = Modifier.padding(start = 12.dp)
+                              )
+                          }
+                      }
                       Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.15f)))
                       Column(Modifier.verticalScroll(rememberScrollState())) {
                           if (cancelLabel != null) MenuRow(text = cancelLabel, dot = true) { onCancel() }
@@ -4743,6 +4880,7 @@ jobs:
                           MenuRow(text = if (isMarked) "Unmark" else "Mark") { onMark() }
                           MenuRow(text = "Copy") { onCopy() }
                           MenuRow(text = "Move") { onMove() }
+                          if (showExtract) MenuRow(text = "Extract") { onExtractArchive() }
                           MenuRow(text = "Archive (Zip)") { onArchive() }
                           MenuRow(text = "Share") { onShare() }
                           MenuRow(text = "Details") { onDetails() }
@@ -4966,6 +5104,56 @@ jobs:
           // Size and contents of the long-pressed item(s)
           class DetailTotals(val bytes: Long, val files: Int, val folders: Int, val partial: Boolean)
 
+          // Adds up sizes in the background (folders are walked; stops when the calling coroutine is cancelled)
+          suspend fun measurePaths(paths: List<String>, entries: List<Entry>?): DetailTotals = withContext(Dispatchers.IO) {
+              var bytes = 0L
+              var files = 0
+              var folders = 0
+              var partial = false
+              for (p in paths) {
+                  val t = File(p)
+                  val e = entries?.firstOrNull { it.file.absolutePath == p }
+                  val dir = e?.isDir ?: t.isDirectory
+                  if (!dir) {
+                      bytes += e?.size ?: t.length()
+                      files++
+                  } else if (ArchiveSupport.isVirtualPath(p)) {
+                      folders++
+                      partial = true
+                  } else {
+                      folders++
+                      t.walkTopDown().forEach { f ->
+                          ensureActive()
+                          if (f.absolutePath != t.absolutePath) {
+                              if (f.isDirectory) folders++ else {
+                                  files++
+                                  bytes += f.length()
+                              }
+                          }
+                      }
+                  }
+              }
+              DetailTotals(bytes, files, folders, partial)
+          }
+
+          // "photos.zip" -> "photos", "a.tar.gz" -> "a"
+          fun archiveBaseName(name: String): String {
+              val lower = name.lowercase()
+              for (suf in listOf(".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".tbz", ".txz")) {
+                  if (lower.endsWith(suf) && name.length > suf.length) return name.dropLast(suf.length)
+              }
+              val b = name.substringBeforeLast('.', name)
+              return b.ifEmpty { name }
+          }
+
+          // "Extract here": the archives waiting to be extracted, and what is known about passwords
+          class ExtractJob(val archives: List<File>, val dest: File) {
+              val pws = HashMap<String, String>()
+              val done = HashSet<String>()
+              var needPw: File? = null
+              var wrong = false
+          }
+
           @Composable
           fun DetailsDialog(targets: List<File>, onDismiss: () -> Unit) {
               val entries = ListStats.entries
@@ -4975,35 +5163,7 @@ jobs:
               val isDir = info?.isDir ?: first.isDirectory
               // Folders are counted in the background (can take a while for big ones); closing the popup stops it
               val totals by produceState<DetailTotals?>(initialValue = null, key1 = targets) {
-                  value = withContext(Dispatchers.IO) {
-                      var bytes = 0L
-                      var files = 0
-                      var folders = 0
-                      var partial = false
-                      for (t in targets) {
-                          val e = entries?.firstOrNull { it.file.absolutePath == t.absolutePath }
-                          val dir = e?.isDir ?: t.isDirectory
-                          if (!dir) {
-                              bytes += e?.size ?: t.length()
-                              files++
-                          } else if (ArchiveSupport.isVirtualPath(t.absolutePath)) {
-                              folders++
-                              partial = true
-                          } else {
-                              folders++
-                              t.walkTopDown().forEach { f ->
-                                  ensureActive()
-                                  if (f.absolutePath != t.absolutePath) {
-                                      if (f.isDirectory) folders++ else {
-                                          files++
-                                          bytes += f.length()
-                                      }
-                                  }
-                              }
-                          }
-                      }
-                      DetailTotals(bytes, files, folders, partial)
-                  }
+                  value = measurePaths(targets.map { it.absolutePath }, entries)
               }
               val t = totals
               Dialog(onDismissRequest = onDismiss) {
@@ -5468,7 +5628,7 @@ jobs:
               private var suppress = false
               private var version = 0
               private var fitHeightPx = 0
-              private var gutterDigits = 2
+              private var gutterDigits = 5
               private val numberPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
               private val fill = android.graphics.Paint()
               private val highlightRunnable = Runnable { runHighlight() }
@@ -5755,7 +5915,7 @@ jobs:
               // Left padding = the line-number gutter (its width follows the number of digits)
               private fun updatePadding() {
                   val lines = lineCount.coerceAtLeast(1)
-                  gutterDigits = maxOf(2, lines.toString().length)
+                  gutterDigits = maxOf(5, lines.toString().length)
                   val left = gutterWidth() + (6 * density).toInt()
                   if (paddingLeft != left) {
                       setPadding(left, (8 * density).toInt(), (24 * density).toInt(), (8 * density).toInt())
