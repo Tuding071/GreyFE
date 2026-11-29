@@ -1811,7 +1811,6 @@ jobs:
               var clipMove by remember { mutableStateOf(false) }
               var clipExtract by remember { mutableStateOf(false) }
               var extractJob by remember { mutableStateOf<ExtractJob?>(null) }
-              var contextTarget by remember { mutableStateOf<File?>(null) }
               var renameTarget by remember { mutableStateOf<File?>(null) }
               var deleteTargets by remember { mutableStateOf<List<String>?>(null) }
               // The running long task (shows the progress popup), see OpProgress
@@ -1838,9 +1837,8 @@ jobs:
                   value = if (markedSet.isEmpty()) null else measurePaths(markedSet.toList(), ListStats.entries)
               }
               val pulseOn = remember { mutableStateOf(false) }
-              val holding = contextTarget != null
-              LaunchedEffect(pending || holding) {
-                  if (pending || holding) {
+              LaunchedEffect(pending) {
+                  if (pending) {
                       while (true) {
                           pulseOn.value = true
                           delay(500)
@@ -1856,10 +1854,6 @@ jobs:
                   val p = file.absolutePath
                   if (marked.contains(p)) marked.remove(p) else marked.add(p)
               }
-
-              // The items an action applies to: all marked items if this one is marked, else just this one
-              fun targetsFor(file: File): List<String> =
-                  if (markedSet.contains(file.absolutePath)) marked.toList() else listOf(file.absolutePath)
 
               fun cancelPending() {
                   marked.clear()
@@ -2148,10 +2142,9 @@ jobs:
 
               LaunchedEffect(activeIndex, tabs.getOrNull(activeIndex)?.dir) { if (findOpen) closeFind() }
 
-              BackHandler(enabled = viewerImages != null || contextTarget != null || panelOpen || menuOpen || tabs.size > 1 || tabs.getOrNull(activeIndex)?.dir != null) {
+              BackHandler(enabled = viewerImages != null || panelOpen || menuOpen || tabs.size > 1 || tabs.getOrNull(activeIndex)?.dir != null) {
                   when {
                       viewerImages != null -> viewerImages = null
-                      contextTarget != null -> contextTarget = null
                       menuOpen -> menuOpen = false
                       panelOpen -> panelOpen = false
                       else -> {
@@ -2167,7 +2160,7 @@ jobs:
                   }
               }
 
-              BackHandler(enabled = findOpen && contextTarget == null && !menuOpen) { closeFind() }
+              BackHandler(enabled = findOpen && !menuOpen) { closeFind() }
 
               CompositionLocalProvider(LocalPulse provides pulseOn) {
               Surface(
@@ -2244,6 +2237,62 @@ jobs:
                                           MenuRow(text = pasteLabelText, dot = true) {
                                               doPaste()
                                               close()
+                                          }
+                                      }
+                                      // Actions for the marked items (mark: press and hold a row, or tap its picture / icon)
+                                      if (activeDir != null && marked.isNotEmpty()) {
+                                          val targets = marked.toList()
+                                          if (targets.size == 1) {
+                                              MenuRow(text = "Rename") {
+                                                  val f = File(targets[0])
+                                                  close()
+                                                  if (!readOnlyBlocked(listOf(f))) renameTarget = f
+                                              }
+                                          }
+                                          MenuRow(text = "Copy") {
+                                              clipPaths = targets
+                                              clipMove = false
+                                              clipExtract = false
+                                              marked.clear()
+                                              close()
+                                              Toast.makeText(context, "${FileOps.items(targets.size)} ready to paste", Toast.LENGTH_SHORT).show()
+                                          }
+                                          MenuRow(text = "Move") {
+                                              close()
+                                              if (!readOnlyBlocked(targets.map { File(it) })) {
+                                                  clipPaths = targets
+                                                  clipMove = true
+                                                  clipExtract = false
+                                                  marked.clear()
+                                                  Toast.makeText(context, "${FileOps.items(targets.size)} ready to move", Toast.LENGTH_SHORT).show()
+                                              }
+                                          }
+                                          val arcs = archivesIn(targets)
+                                          if (arcs.isNotEmpty()) {
+                                              MenuRow(text = "Extract") {
+                                                  close()
+                                                  clipPaths = arcs.map { it.absolutePath }
+                                                  clipMove = false
+                                                  clipExtract = true
+                                                  marked.clear()
+                                                  Toast.makeText(context, (if (arcs.size == 1) "1 archive" else "${arcs.size} archives") + " ready to extract: open a folder, menu > Extract here", Toast.LENGTH_SHORT).show()
+                                              }
+                                          }
+                                          MenuRow(text = "Archive (Zip)") {
+                                              close()
+                                              if (!archiveBlocked(activeDir)) zipTargets = targets
+                                          }
+                                          MenuRow(text = "Share") {
+                                              close()
+                                              shareTargets(targets)
+                                          }
+                                          MenuRow(text = "Details") {
+                                              close()
+                                              detailsTargets = targets.map { File(it) }
+                                          }
+                                          MenuRow(text = "Delete") {
+                                              close()
+                                              if (!readOnlyBlocked(targets.map { File(it) })) deleteTargets = targets
                                           }
                                       }
                                       if (activeDir != null) {
@@ -2413,7 +2462,7 @@ jobs:
                                                   refreshKey = refreshTrigger,
                                                   marked = markedSet,
                                                   onToggleMark = { f -> toggleMark(f) },
-                                                  onLongPress = { f -> contextTarget = f },
+                                                  onLongPress = { f -> toggleMark(f) },
                                                   onNavigate = { d -> tab.dir = d },
                                                   onOpenArchive = { f -> startArchive(f) },
                                                   onOpenText = { f -> editorFile = f },
@@ -2425,8 +2474,7 @@ jobs:
                                                   onSwipeTab = { dir ->
                                                       val target = activeIndex + dir
                                                       if (target in 0 until tabs.size) activeIndex = target
-                                                  },
-                                                  pulsePath = contextTarget?.absolutePath
+                                                  }
                                               )
                                           }
                                       }
@@ -2476,81 +2524,6 @@ jobs:
                                   textContentColor = Color.White
                               )
                           }
-                      }
-
-                      // Long-press menu for an item (Rename, Mark, Copy, Move, Delete + pending actions)
-                      val ctx = contextTarget
-                      if (ctx != null) {
-                          val targets = targetsFor(ctx)
-                          val multi = targets.size > 1
-                          FileContextMenu(
-                              title = if (multi) "${targets.size} items marked" else ctx.name,
-                              isMarked = markedSet.contains(ctx.absolutePath),
-                              cancelLabel = if (pending) cancelLabel else null,
-                              pasteLabel = if (clipPaths.isNotEmpty() && tabs.getOrNull(activeIndex)?.dir != null) pasteLabelText else null,
-                              sizeText = if (multi) markedTotal?.takeIf { !it.partial }?.let { formatSize(it.bytes) } else null,
-                              showExtract = archivesIn(targets).isNotEmpty(),
-                              onExtractArchive = {
-                                  contextTarget = null
-                                  val arcs = archivesIn(targets)
-                                  clipPaths = arcs.map { it.absolutePath }
-                                  clipMove = false
-                                  clipExtract = true
-                                  marked.clear()
-                                  Toast.makeText(context, (if (arcs.size == 1) "1 archive" else "${arcs.size} archives") + " ready to extract: open a folder, menu > Extract here", Toast.LENGTH_SHORT).show()
-                              },
-                              onRename = {
-                                  contextTarget = null
-                                  if (!readOnlyBlocked(listOf(ctx))) renameTarget = ctx
-                              },
-                              onMark = {
-                                  toggleMark(ctx)
-                                  contextTarget = null
-                              },
-                              onCopy = {
-                                  clipPaths = targets
-                                  clipMove = false
-                                  clipExtract = false
-                                  marked.clear()
-                                  contextTarget = null
-                                  Toast.makeText(context, "${FileOps.items(targets.size)} ready to paste", Toast.LENGTH_SHORT).show()
-                              },
-                              onMove = {
-                                  contextTarget = null
-                                  if (!readOnlyBlocked(targets.map { File(it) })) {
-                                      clipPaths = targets
-                                      clipMove = true
-                                      clipExtract = false
-                                      marked.clear()
-                                      Toast.makeText(context, "${FileOps.items(targets.size)} ready to move", Toast.LENGTH_SHORT).show()
-                                  }
-                              },
-                              onArchive = {
-                                  contextTarget = null
-                                  if (!archiveBlocked(tabs.getOrNull(activeIndex)?.dir)) zipTargets = targets
-                              },
-                              onShare = {
-                                  contextTarget = null
-                                  shareTargets(targets)
-                              },
-                              onDetails = {
-                                  contextTarget = null
-                                  detailsTargets = targets.map { File(it) }
-                              },
-                              onDelete = {
-                                  contextTarget = null
-                                  if (!readOnlyBlocked(targets.map { File(it) })) deleteTargets = targets
-                              },
-                              onCancel = {
-                                  cancelPending()
-                                  contextTarget = null
-                              },
-                              onPaste = {
-                                  contextTarget = null
-                                  doPaste()
-                              },
-                              onDismiss = { contextTarget = null }
-                          )
                       }
 
                       // Rename
@@ -3013,34 +2986,6 @@ jobs:
               }
           }
 
-          // Same as pressFlash but also reports a long press (used by file rows)
-          @Composable
-          fun Modifier.pressFlashLong(pressed: MutableState<Boolean>, onLongClick: () -> Unit, onClick: () -> Unit): Modifier {
-              val currentClick by rememberUpdatedState(onClick)
-              val currentLong by rememberUpdatedState(onLongClick)
-              return this.pointerInput(Unit) {
-                  detectTapGestures(
-                      onPress = {
-                          coroutineScope {
-                              val showJob = launch {
-                                  delay(60)
-                                  pressed.value = true
-                              }
-                              val released = tryAwaitRelease()
-                              showJob.cancel()
-                              if (released) {
-                                  pressed.value = true
-                                  delay(140)
-                              }
-                              pressed.value = false
-                          }
-                      },
-                      onLongPress = { currentLong() },
-                      onTap = { currentClick() }
-                  )
-              }
-          }
-
           // True on every other half second while something is marked / waiting to paste.
           // Used by rows that should pulse (white background, black text).
           @Composable
@@ -3187,7 +3132,7 @@ jobs:
                                       Column(
                                           modifier = Modifier
                                               .align(Alignment.TopEnd)
-                                              .padding(top = 56.dp, end = 8.dp)
+                                              .padding(top = 56.dp, end = 8.dp, bottom = 12.dp)
                                               .width(220.dp)
                                               .clip(RoundedCornerShape(8.dp))
                                               .background(Color(0xFF333333))
@@ -3198,7 +3143,9 @@ jobs:
                                                   onClick = {}
                                               )
                                       ) {
-                                          menuContent.invoke(onMenuDismiss)
+                                          Column(Modifier.verticalScroll(rememberScrollState())) {
+                                              menuContent.invoke(onMenuDismiss)
+                                          }
                                       }
                                   }
                               }
@@ -3405,8 +3352,7 @@ jobs:
           // =====================================================================
           // FILE LIST VIEW: the whole file list is ONE native view that draws every row itself
           // (same idea as the document viewer): no per-row views or Compose nodes, its own fling,
-          // its own touch handling. NOTE FOR FUTURE: row look = FileRow (kept as reference);
-          // keep both in sync if the row design changes.
+          // its own touch handling. All row drawing and touch rules live in FileListView.
           // =====================================================================
           object ListSwipe {
               // number of FileListViews on screen; while one exists it handles the tab swipe itself
@@ -3443,6 +3389,7 @@ jobs:
           class FileListView(context: Context) : android.view.View(context) {
               var onClickEntry: (Entry) -> Unit = {}
               var onLongEntry: (Entry) -> Unit = {}
+              var onMarkEntry: (Entry) -> Unit = {}
               var onCopyEntry: (Entry) -> Unit = {}
               var onSwipeTab: (Int) -> Unit = {}
               var onRefreshRequest: () -> Unit = {}
@@ -3452,11 +3399,6 @@ jobs:
                   set(v) { if (field !== v) { field = v; invalidate() } }
               var lastOpened: String? = null
                   set(v) { if (field != v) { field = v; invalidate() } }
-              // the item whose long-press menu is open blinks (white background, black text) like the menu rows do
-              var pulsePath: String? = null
-                  set(v) { if (field != v) { field = v; invalidate() } }
-              var pulseOn: Boolean = false
-                  set(v) { if (field != v) { field = v; if (pulsePath != null) invalidate() } }
               var refreshing: Boolean = false
                   set(v) {
                       if (field != v) {
@@ -3550,6 +3492,7 @@ jobs:
               private var downTime = 0L
               private var downRow = -1
               private var downPill = false
+              private var downIcon = false
               private var decided = false
               private var horizontal = false
               private var dragging = false
@@ -3781,16 +3724,20 @@ jobs:
                   val path = e.file.absolutePath
 
                   val isMarked = marked.isNotEmpty() && marked.contains(path)
-                  // the held item (long-press menu open) blinks; if it is also marked, its static white look is replaced by the blink
-                  val held = pulsePath != null && pulsePath == path
-                  val pressed = pressedRow == i || (if (held) pulseOn else isMarked)
+                  // pressed = the white flash while touching; marked = a calm grey row (not as harsh as white)
+                  val pressed = pressedRow == i
+                  val markedLook = isMarked && !pressed
                   val lp = lastOpened
-                  val isLast = !pressed && lp != null &&
+                  val isLast = !pressed && !isMarked && lp != null &&
                       (lp == path || (isDir && lp.length > path.length && lp[path.length] == '/' && lp.startsWith(path)))
 
                   if (pressed) {
                       fill.style = android.graphics.Paint.Style.FILL
                       fill.color = 0xFFFFFFFF.toInt()
+                      c.drawRect(0f, top, w, top + rowH, fill)
+                  } else if (markedLook) {
+                      fill.style = android.graphics.Paint.Style.FILL
+                      fill.color = 0xFF555555.toInt()
                       c.drawRect(0f, top, w, top + rowH, fill)
                   } else if (isLast) {
                       fill.style = android.graphics.Paint.Style.FILL
@@ -3899,6 +3846,7 @@ jobs:
                   }
                   subPaint.color = when {
                       pressed -> 0x99000000.toInt()
+                      markedLook -> 0xCCFFFFFF.toInt()
                       isLast -> 0xCCFFFFFF.toInt()
                       else -> 0x8CFFFFFF.toInt()
                   }
@@ -4294,6 +4242,8 @@ jobs:
                           }
                           downRow = rowAtPoint(ev.y)
                           downPill = downRow >= 0 && pillHit(downRow, ev.x, ev.y)
+                          // the left area (picture / icon and the space around it): a tap there marks the item
+                          downIcon = downRow >= 0 && !downPill && ev.x < dp(60f)
                           if (!ignoreTap && downRow >= 0) {
                               postDelayed(pressRunnable, 60)
                               if (!downPill) postDelayed(longRunnable, android.view.ViewConfiguration.getLongPressTimeout().toLong())
@@ -4356,8 +4306,15 @@ jobs:
                               if (downPill) pillRow = downRow else pressedRow = downRow
                               showThenClear()
                               if (e != null) {
-                                  reportPosition()
-                                  if (downPill) onCopyEntry(e) else onClickEntry(e)
+                                  if (downPill) {
+                                      reportPosition()
+                                      onCopyEntry(e)
+                                  } else if (downIcon) {
+                                      onMarkEntry(e)
+                                  } else {
+                                      reportPosition()
+                                      onClickEntry(e)
+                                  }
                               }
                           } else {
                               pressedRow = -1
@@ -4517,8 +4474,7 @@ jobs:
               onOpenText: (File) -> Unit,
               onExtract: (files: List<File>, then: () -> Unit) -> Unit,
               onOpenImage: (images: List<File>, index: Int) -> Unit,
-              onSwipeTab: (Int) -> Unit = {},
-              pulsePath: String? = null
+              onSwipeTab: (Int) -> Unit = {}
           ) {
               val context = LocalContext.current
 
@@ -4564,7 +4520,6 @@ jobs:
                   ListStats.text = ListStats.of(sorted)
                   ListStats.entries = sorted
               }
-              val pulseNow = pulsePath != null && LocalPulse.current?.value == true
               val inArchiveDir = remember(dirPath) { ArchiveSupport.isVirtualPath(dirPath) }
               val imagesInDir = remember(sorted) {
                   sorted?.filter { !it.isDir && ThumbnailCache.isImage(it.name) }?.map { it.file } ?: emptyList()
@@ -4625,6 +4580,7 @@ jobs:
                                   update = { v ->
                                       v.onClickEntry = handleClick
                                       v.onLongEntry = { e -> onLongPress(e.file) }
+                                      v.onMarkEntry = { e -> onToggleMark(e.file) }
                                       v.onCopyEntry = { e ->
                                           // inside an archive the file is extracted first, then copied
                                           if (inArchiveDir) onExtract(listOf(e.file)) { copyFileContent(context, e.file) } else copyFileContent(context, e.file)
@@ -4638,253 +4594,10 @@ jobs:
                                       v.marked = marked
                                       v.lastOpened = lastOpenedPath
                                       v.refreshing = refreshing
-                                      v.pulsePath = pulsePath
-                                      v.pulseOn = pulseNow
                                       v.setEntries(sorted, inArchiveDir, restorePos)
                                   }
                               )
                           }
-                      }
-                  }
-              }
-          }
-
-          // Folders always use the same amber folder icon. Only image and video files show a thumbnail.
-          @Composable
-          fun FileThumbBox(isDirectory: Boolean, thumb: Bitmap?, folderThumb: Bitmap? = null) {
-              Box(
-                  modifier = Modifier
-                      .size(42.dp)
-                      .then(if (thumb != null || isDirectory) Modifier.clip(RoundedCornerShape(8.dp)) else Modifier)
-                      .background(if (isDirectory) Color(0xFF3A3A3A) else Color.Transparent),
-                  contentAlignment = Alignment.Center
-              ) {
-                  if (thumb != null && !isDirectory) {
-                      Image(
-                          bitmap = thumb.asImageBitmap(),
-                          contentDescription = null,
-                          contentScale = ContentScale.Crop,
-                          modifier = Modifier.fillMaxSize()
-                      )
-                  } else if (isDirectory) {
-                      Icon(
-                          imageVector = Icons.Filled.Folder,
-                          contentDescription = "Folder",
-                          tint = Color(0xFFE0B04F),
-                          modifier = Modifier.size(28.dp)
-                      )
-                      // Small preview badge on the bottom-right corner
-                      if (folderThumb != null) {
-                          Image(
-                              bitmap = folderThumb.asImageBitmap(),
-                              contentDescription = null,
-                              contentScale = ContentScale.Crop,
-                              modifier = Modifier
-                                  .align(Alignment.BottomEnd)
-                                  .size(20.dp)
-                                  .clip(RoundedCornerShape(4.dp))
-                                  .background(Color.White)
-                                  .padding(1.dp)
-                                  .clip(RoundedCornerShape(3.dp))
-                          )
-                      }
-                  } else {
-                      Icon(
-                          imageVector = Icons.Filled.InsertDriveFile,
-                          contentDescription = null,
-                          tint = Color(0xFFB0BEC5),
-                          modifier = Modifier.size(26.dp)
-                      )
-                  }
-              }
-          }
-
-          // One row: thumb | name (up to 3 lines) above size (left) and date (right) | optional Copy pill
-          @Composable
-          fun FileRow(
-              entry: Entry,
-              rowMinHeight: Dp,
-              modifier: Modifier = Modifier,
-              marked: Boolean = false,
-              onLongClick: () -> Unit = {},
-              onCopyContent: (File) -> Unit = {},
-              onClick: () -> Unit
-          ) {
-              val context = LocalContext.current
-              val file = entry.file
-              // Files inside an archive are not extracted yet, so there is nothing to preview
-              val inArchive = ArchiveSupport.isVirtualPath(file.absolutePath)
-              val isApkEntry = !entry.isDir && ThumbnailCache.isApk(entry.name)
-              val hasFileThumb = !inArchive && !entry.isDir && (ThumbnailCache.isImage(entry.name) || ThumbnailCache.isVideo(entry.name) || isApkEntry)
-              val muted = Color.White.copy(alpha = 0.55f)
-
-              val thumb by produceState<Bitmap?>(initialValue = null, key1 = file.absolutePath, key2 = entry.modified) {
-                  value = if (hasFileThumb) {
-                      ThumbnailCache.getThumbnail(context, file, entry.modified)
-                  } else if (inArchive && isApkEntry && entry.size in 1L..(30L * 1024 * 1024)) {
-                      // an apk inside an archive: only a small one is unpacked (quietly) so its icon can be shown
-                      withContext(Dispatchers.IO) { ArchiveSupport.materialize(listOf(file), OpProgress("icon")) }
-                      if (file.exists()) ThumbnailCache.getApkIcon(context, file, entry.modified) else null
-                  } else null
-              }
-
-              val folderThumb by produceState<Bitmap?>(initialValue = null, key1 = file.absolutePath, key2 = entry.modified) {
-                  value = if (entry.isDir && !inArchive) ThumbnailCache.getFolderThumbnail(context, file) else null
-              }
-
-              // Folder item counts come from a background read, remembered after the first time
-              val folderCount by produceState<Int?>(initialValue = if (entry.isDir) FolderCount.cached(file.absolutePath) else null, key1 = file.absolutePath) {
-                  if (entry.isDir && value == null) {
-                      value = withContext(Dispatchers.IO) { FolderCount.load(file) }
-                  }
-              }
-
-              // text pieces are built once per row (not on every redraw), so scrolling many short rows stays smooth
-              val sizeText = remember(entry.isDir, entry.size, folderCount) {
-                  if (entry.isDir) folderCount?.let { "$it items" } ?: "Folder" else formatSize(entry.size)
-              }
-              val dateText = remember(entry.modified) { formatDate(entry.modified) }
-              val showCopyPill = remember(entry.name, entry.isDir) { !entry.isDir && isTextName(entry.name) }
-
-              val pressedState = remember { mutableStateOf(false) }
-              // Marked rows stay white background + black text (static, no pulsing)
-              val pressed = pressedState.value || marked
-              // Faint highlight for the last opened item; its size/date text is brighter so it stays readable
-              // It follows the trail: the opened item itself AND every folder on the way to it
-              val lp = LastOpened.path
-              val lastOpened = !pressed && lp != null &&
-                  (lp == file.absolutePath || (entry.isDir && lp.startsWith(file.absolutePath + "/")))
-              val secondary = when {
-                  pressed -> Color.Black.copy(alpha = 0.6f)
-                  lastOpened -> Color.White.copy(alpha = 0.8f)
-                  else -> muted
-              }
-              val copyPressed = remember { mutableStateOf(false) }
-
-              Row(
-                  modifier = modifier
-                      .fillMaxWidth()
-                      .heightIn(min = rowMinHeight)
-                      .background(
-                          when {
-                              pressed -> Color.White
-                              lastOpened -> Color.White.copy(alpha = 0.12f)
-                              else -> Color.Transparent
-                          }
-                      )
-                      .pressFlashLong(pressedState, onLongClick, onClick)
-                      .padding(horizontal = 8.dp, vertical = 6.dp),
-                  verticalAlignment = Alignment.CenterVertically
-              ) {
-                  FileThumbBox(isDirectory = entry.isDir, thumb = thumb, folderThumb = folderThumb)
-                  Spacer(Modifier.width(12.dp))
-                  Column(modifier = Modifier.weight(1f)) {
-                      Text(
-                          text = entry.name,
-                          color = if (pressed) Color.Black else Color.White,
-                          fontSize = 15.sp,
-                          maxLines = 3,
-                          overflow = TextOverflow.Ellipsis
-                      )
-                      Spacer(Modifier.height(2.dp))
-                      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                          Text(
-                              text = sizeText,
-                              color = secondary,
-                              fontSize = 11.sp,
-                              maxLines = 1
-                          )
-                          Text(
-                              text = dateText,
-                              color = secondary,
-                              fontSize = 11.sp,
-                              maxLines = 1
-                          )
-                      }
-                  }
-
-                  // Copy pill for text-based files: copies the whole content, no opening needed
-                  if (showCopyPill) {
-                      Spacer(Modifier.width(8.dp))
-                      Box(
-                          modifier = Modifier
-                              .background(if (copyPressed.value || pressed) Color.Black else Color.White, CircleShape)
-                              .pressFlash(copyPressed) { onCopyContent(file) }
-                              .padding(horizontal = 12.dp, vertical = 6.dp)
-                      ) {
-                          Text("Copy", color = if (copyPressed.value || pressed) Color.White else Color.Black, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                      }
-                  }
-              }
-          }
-
-          // Long-press menu. Normal rows use MenuRow (same touch area). The pending rows
-          // (Cancel, Paste here / Move here) pulse white bg / black text every second.
-          @Composable
-          fun FileContextMenu(
-              title: String,
-              isMarked: Boolean,
-              cancelLabel: String?,
-              pasteLabel: String?,
-              sizeText: String?,
-              showExtract: Boolean,
-              onExtractArchive: () -> Unit,
-              onRename: () -> Unit,
-              onMark: () -> Unit,
-              onCopy: () -> Unit,
-              onMove: () -> Unit,
-              onArchive: () -> Unit,
-              onShare: () -> Unit,
-              onDetails: () -> Unit,
-              onDelete: () -> Unit,
-              onCancel: () -> Unit,
-              onPaste: () -> Unit,
-              onDismiss: () -> Unit
-          ) {
-              Dialog(onDismissRequest = onDismiss) {
-                  Column(
-                      modifier = Modifier
-                          .fillMaxWidth()
-                          .clip(RoundedCornerShape(14.dp))
-                          .background(Color(0xFF2A2A2A))
-                          .padding(vertical = 6.dp)
-                  ) {
-                      Row(
-                          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                          verticalAlignment = Alignment.CenterVertically
-                      ) {
-                          Text(
-                              text = title,
-                              color = Color.White,
-                              fontWeight = FontWeight.Bold,
-                              fontSize = 16.sp,
-                              maxLines = 2,
-                              overflow = TextOverflow.Ellipsis,
-                              modifier = Modifier.weight(1f)
-                          )
-                          if (sizeText != null) {
-                              Text(
-                                  text = sizeText,
-                                  color = Color.White.copy(alpha = 0.6f),
-                                  fontSize = 13.sp,
-                                  maxLines = 1,
-                                  modifier = Modifier.padding(start = 12.dp)
-                              )
-                          }
-                      }
-                      Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.15f)))
-                      Column(Modifier.verticalScroll(rememberScrollState())) {
-                          if (cancelLabel != null) MenuRow(text = cancelLabel, dot = true) { onCancel() }
-                          if (pasteLabel != null) MenuRow(text = pasteLabel, dot = true) { onPaste() }
-                          MenuRow(text = "Rename") { onRename() }
-                          MenuRow(text = if (isMarked) "Unmark" else "Mark") { onMark() }
-                          MenuRow(text = "Copy") { onCopy() }
-                          MenuRow(text = "Move") { onMove() }
-                          if (showExtract) MenuRow(text = "Extract") { onExtractArchive() }
-                          MenuRow(text = "Archive (Zip)") { onArchive() }
-                          MenuRow(text = "Share") { onShare() }
-                          MenuRow(text = "Details") { onDetails() }
-                          MenuRow(text = "Delete") { onDelete() }
                       }
                   }
               }
