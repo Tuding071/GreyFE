@@ -3190,11 +3190,15 @@ jobs:
                   if (!centerText.isNullOrEmpty()) {
                       Text(
                           text = centerText,
-                          color = Color.White.copy(alpha = 0.9f),
+                          color = Color.Black,
                           fontSize = 11.sp,
                           fontWeight = FontWeight.Medium,
                           maxLines = 1,
-                          modifier = Modifier.align(Alignment.Center)
+                          modifier = Modifier
+                              .align(Alignment.Center)
+                              .clip(RoundedCornerShape(50))
+                              .background(Color.White)
+                              .padding(horizontal = 10.dp, vertical = 2.dp)
                       )
                   }
               }
@@ -4456,6 +4460,8 @@ jobs:
                       modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                       verticalAlignment = Alignment.CenterVertically
                   ) {
+                      DialogButton(text = "✕", modifier = Modifier.width(44.dp)) { onClose() }
+                      Spacer(Modifier.width(8.dp))
                       Box(
                           modifier = Modifier
                               .weight(1f)
@@ -4490,9 +4496,7 @@ jobs:
                       Spacer(Modifier.width(8.dp))
                       DialogButton(text = "▲", modifier = Modifier.width(48.dp)) { onPrev() }
                       Spacer(Modifier.width(6.dp))
-                      DialogButton(text = "▼", modifier = Modifier.width(48.dp), primary = true) { onNext() }
-                      Spacer(Modifier.width(6.dp))
-                      DialogButton(text = "✕", modifier = Modifier.width(44.dp)) { onClose() }
+                      DialogButton(text = "▼", modifier = Modifier.width(48.dp)) { onNext() }
                   }
               }
           }
@@ -6197,7 +6201,7 @@ jobs:
                           Spacer(Modifier.width(8.dp))
                           DialogButton(text = "▲", modifier = Modifier.width(52.dp)) { doSearch(2) }
                           Spacer(Modifier.width(6.dp))
-                          DialogButton(text = "▼", modifier = Modifier.width(52.dp), primary = true) { doSearch(1) }
+                          DialogButton(text = "▼", modifier = Modifier.width(52.dp)) { doSearch(1) }
                       }
                   }
               }
