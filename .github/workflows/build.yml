@@ -251,6 +251,25 @@ jobs:
           import androidx.compose.foundation.shape.RoundedCornerShape
           import androidx.compose.material.icons.Icons
           import androidx.compose.material.icons.filled.Add
+          import androidx.compose.material.icons.filled.Edit
+          import androidx.compose.material.icons.filled.ContentCopy
+          import androidx.compose.material.icons.filled.ContentPaste
+          import androidx.compose.material.icons.filled.DriveFileMove
+          import androidx.compose.material.icons.filled.Unarchive
+          import androidx.compose.material.icons.filled.FolderZip
+          import androidx.compose.material.icons.filled.Share
+          import androidx.compose.material.icons.filled.Info
+          import androidx.compose.material.icons.filled.Delete
+          import androidx.compose.material.icons.filled.Search
+          import androidx.compose.material.icons.filled.SelectAll
+          import androidx.compose.material.icons.filled.CreateNewFolder
+          import androidx.compose.material.icons.filled.NoteAdd
+          import androidx.compose.material.icons.filled.BookmarkAdd
+          import androidx.compose.material.icons.filled.BookmarkRemove
+          import androidx.compose.material.icons.filled.Save
+          import androidx.compose.material.icons.filled.Sort
+          import androidx.compose.material.icons.filled.BugReport
+          import androidx.compose.material.icons.filled.Check
           import androidx.compose.material.icons.filled.Close
           import androidx.compose.material.icons.filled.Folder
           import androidx.compose.material.icons.filled.Home
@@ -1818,6 +1837,7 @@ jobs:
               var zipTargets by remember { mutableStateOf<List<String>?>(null) }
               var newFolderOpen by remember { mutableStateOf(false) }
               var newFileOpen by remember { mutableStateOf(false) }
+              var sortOpen by remember { mutableStateOf(false) }
               var detailsTargets by remember { mutableStateOf<List<File>?>(null) }
               var archivePrompt by remember { mutableStateOf<File?>(null) }
               var archiveWrongPassword by remember { mutableStateOf(false) }
@@ -2228,13 +2248,13 @@ jobs:
                                       val activeDir = tabs.getOrNull(activeIndex)?.dir
                                       // Pending actions pulse (white bg / black text) so they are not forgotten
                                       if (pending) {
-                                          MenuRow(text = cancelLabel, dot = true) {
+                                          MenuRow(text = cancelLabel, dot = true, icon = Icons.Filled.Close) {
                                               cancelPending()
                                               close()
                                           }
                                       }
                                       if (activeDir != null && clipPaths.isNotEmpty()) {
-                                          MenuRow(text = pasteLabelText, dot = true) {
+                                          MenuRow(text = pasteLabelText, dot = true, icon = Icons.Filled.ContentPaste) {
                                               doPaste()
                                               close()
                                           }
@@ -2243,13 +2263,13 @@ jobs:
                                       if (activeDir != null && marked.isNotEmpty()) {
                                           val targets = marked.toList()
                                           if (targets.size == 1) {
-                                              MenuRow(text = "Rename") {
+                                              MenuRow(text = "Rename", icon = Icons.Filled.Edit) {
                                                   val f = File(targets[0])
                                                   close()
                                                   if (!readOnlyBlocked(listOf(f))) renameTarget = f
                                               }
                                           }
-                                          MenuRow(text = "Copy") {
+                                          MenuRow(text = "Copy", icon = Icons.Filled.ContentCopy) {
                                               clipPaths = targets
                                               clipMove = false
                                               clipExtract = false
@@ -2257,7 +2277,7 @@ jobs:
                                               close()
                                               Toast.makeText(context, "${FileOps.items(targets.size)} ready to paste", Toast.LENGTH_SHORT).show()
                                           }
-                                          MenuRow(text = "Move") {
+                                          MenuRow(text = "Move", icon = Icons.Filled.DriveFileMove) {
                                               close()
                                               if (!readOnlyBlocked(targets.map { File(it) })) {
                                                   clipPaths = targets
@@ -2269,7 +2289,7 @@ jobs:
                                           }
                                           val arcs = archivesIn(targets)
                                           if (arcs.isNotEmpty()) {
-                                              MenuRow(text = "Extract") {
+                                              MenuRow(text = "Extract", icon = Icons.Filled.Unarchive) {
                                                   close()
                                                   clipPaths = arcs.map { it.absolutePath }
                                                   clipMove = false
@@ -2278,31 +2298,31 @@ jobs:
                                                   Toast.makeText(context, (if (arcs.size == 1) "1 archive" else "${arcs.size} archives") + " ready to extract: open a folder, menu > Extract here", Toast.LENGTH_SHORT).show()
                                               }
                                           }
-                                          MenuRow(text = "Archive (Zip)") {
+                                          MenuRow(text = "Archive (Zip)", icon = Icons.Filled.FolderZip) {
                                               close()
                                               if (!archiveBlocked(activeDir)) zipTargets = targets
                                           }
-                                          MenuRow(text = "Share") {
+                                          MenuRow(text = "Share", icon = Icons.Filled.Share) {
                                               close()
                                               shareTargets(targets)
                                           }
-                                          MenuRow(text = "Details") {
+                                          MenuRow(text = "Details", icon = Icons.Filled.Info) {
                                               close()
                                               detailsTargets = targets.map { File(it) }
                                           }
-                                          MenuRow(text = "Delete") {
+                                          MenuRow(text = "Delete", icon = Icons.Filled.Delete) {
                                               close()
                                               if (!readOnlyBlocked(targets.map { File(it) })) deleteTargets = targets
                                           }
                                       }
                                       if (activeDir != null) {
-                                          MenuRow(text = "Find") {
+                                          MenuRow(text = "Find", icon = Icons.Filled.Search) {
                                               findOpen = true
                                               close()
                                           }
                                       }
                                       if (activeDir != null) {
-                                          MenuRow(text = "Mark all") {
+                                          MenuRow(text = "Mark all", icon = Icons.Filled.SelectAll) {
                                               ListStats.entries?.forEach { e ->
                                                   val p = e.file.absolutePath
                                                   if (!marked.contains(p)) marked.add(p)
@@ -2311,18 +2331,18 @@ jobs:
                                           }
                                       }
                                       if (activeDir != null && !ArchiveSupport.isInside(context, activeDir)) {
-                                          MenuRow(text = "Add New Folder") {
+                                          MenuRow(text = "Add New Folder", icon = Icons.Filled.CreateNewFolder) {
                                               newFolderOpen = true
                                               close()
                                           }
-                                          MenuRow(text = "Add New txt File") {
+                                          MenuRow(text = "Add New txt File", icon = Icons.Filled.NoteAdd) {
                                               newFileOpen = true
                                               close()
                                           }
                                       }
                                       if (activeDir != null) {
                                           val bookmarked = Bookmarks.isBookmarked(context, activeDir.absolutePath)
-                                          MenuRow(text = if (bookmarked) "Remove bookmark" else "Add to bookmarks") {
+                                          MenuRow(text = if (bookmarked) "Remove bookmark" else "Add to bookmarks", icon = if (bookmarked) Icons.Filled.BookmarkRemove else Icons.Filled.BookmarkAdd) {
                                               if (bookmarked) {
                                                   Bookmarks.remove(context, activeDir.absolutePath)
                                                   Toast.makeText(context, "Removed from bookmarks", Toast.LENGTH_SHORT).show()
@@ -2334,7 +2354,7 @@ jobs:
                                               close()
                                           }
                                       }
-                                      MenuRow(text = "Save tabs") {
+                                      MenuRow(text = "Save tabs", icon = Icons.Filled.Save) {
                                           // A tab inside an opened archive is temporary, so it is saved as Home
                                           val tokens = tabs.map { t ->
                                               val d = t.dir
@@ -2344,19 +2364,11 @@ jobs:
                                           Toast.makeText(context, "Tabs saved", Toast.LENGTH_SHORT).show()
                                           close()
                                       }
-                                      Text(
-                                          text = "Sort",
-                                          color = Color.White.copy(alpha = 0.55f),
-                                          fontSize = 11.sp,
-                                          modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp)
-                                      )
-                                      SortMode.values().forEach { mode ->
-                                          MenuRow(text = (if (mode == sortMode) "✓  " else "     ") + mode.label) {
-                                              sortMode = mode
-                                              SortPrefs.save(context, mode)
-                                          }
+                                      MenuRow(text = "Sort by: " + sortMode.label, icon = Icons.Filled.Sort) {
+                                          close()
+                                          sortOpen = true
                                       }
-                                      MenuRow(text = "Logcat") {
+                                      MenuRow(text = "Logcat", icon = Icons.Filled.BugReport) {
                                           logcatOpen = true
                                           close()
                                       }
@@ -2591,6 +2603,18 @@ jobs:
                       val detailsList = detailsTargets
                       if (detailsList != null) {
                           DetailsDialog(targets = detailsList, onDismiss = { detailsTargets = null })
+                      }
+
+                      if (sortOpen) {
+                          SortDialog(
+                              current = sortMode,
+                              onPick = { mode ->
+                                  sortMode = mode
+                                  SortPrefs.save(context, mode)
+                                  sortOpen = false
+                              },
+                              onDismiss = { sortOpen = false }
+                          )
                       }
 
                       // Add New txt File ("New File" is selected, ".txt" stays; a name without an extension gets .txt)
@@ -3134,6 +3158,7 @@ jobs:
                                               .align(Alignment.TopEnd)
                                               .padding(top = 56.dp, end = 8.dp, bottom = 12.dp)
                                               .width(220.dp)
+                                              .heightIn(max = (LocalConfiguration.current.screenHeightDp - 72).dp)
                                               .clip(RoundedCornerShape(8.dp))
                                               .background(Color(0xFF333333))
                                               .padding(vertical = 4.dp)
@@ -3185,7 +3210,7 @@ jobs:
           // =====================================================================
           @Composable
           // dot = true shows a small white notification-style dot at the right end (pending actions)
-          fun MenuRow(text: String, dot: Boolean = false, onClick: () -> Unit) {
+          fun MenuRow(text: String, dot: Boolean = false, icon: ImageVector? = null, onClick: () -> Unit) {
               val pressed = remember { mutableStateOf(false) }
               Box(
                   modifier = Modifier
@@ -3196,11 +3221,24 @@ jobs:
                       .padding(horizontal = 16.dp),
                   contentAlignment = Alignment.CenterStart
               ) {
-                  Text(
-                      text = text,
-                      color = if (pressed.value) Color.Black else Color.White,
-                      fontSize = 14.sp
-                  )
+                  Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = if (dot) 18.dp else 0.dp)) {
+                      Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+                          if (icon != null) {
+                              Icon(
+                                  imageVector = icon,
+                                  contentDescription = null,
+                                  tint = if (pressed.value) Color.Black else Color.White.copy(alpha = 0.85f),
+                                  modifier = Modifier.size(20.dp)
+                              )
+                          }
+                      }
+                      Spacer(Modifier.width(14.dp))
+                      Text(
+                          text = text,
+                          color = if (pressed.value) Color.Black else Color.White,
+                          fontSize = 14.sp
+                      )
+                  }
                   if (dot) {
                       Box(
                           modifier = Modifier
@@ -3741,7 +3779,7 @@ jobs:
                       c.drawRect(0f, top, w, top + rowH, fill)
                   } else if (isLast) {
                       fill.style = android.graphics.Paint.Style.FILL
-                      fill.color = 0x1FFFFFFF
+                      fill.color = 0x12FFFFFF
                       c.drawRect(0f, top, w, top + rowH, fill)
                   }
 
@@ -3847,8 +3885,7 @@ jobs:
                   subPaint.color = when {
                       pressed -> 0x99000000.toInt()
                       markedLook -> 0xCCFFFFFF.toInt()
-                      isLast -> 0xCCFFFFFF.toInt()
-                      else -> 0x8CFFFFFF.toInt()
+                        else -> 0x8CFFFFFF.toInt()
                   }
                   val sizeStr: String = if (isDir) {
                       FolderCount.cached(path)?.let { "$it items" } ?: "Folder"
@@ -4967,6 +5004,29 @@ jobs:
                   confirmButton = {
                       TextButton(onClick = { onConfirm(value.text.trim().ifEmpty { initial }) }) { Text("OK", color = Color.White) }
                   },
+                  dismissButton = {
+                      TextButton(onClick = onDismiss) { Text("Cancel", color = Color.White) }
+                  }
+              )
+          }
+
+          @Composable
+          fun SortDialog(current: SortMode, onPick: (SortMode) -> Unit, onDismiss: () -> Unit) {
+              AlertDialog(
+                  onDismissRequest = onDismiss,
+                  containerColor = Color(0xFF2A2A2A),
+                  title = { Text("Sort by", color = Color.White) },
+                  text = {
+                      Column {
+                          SortMode.values().forEach { mode ->
+                              MenuRow(
+                                  text = mode.label,
+                                  icon = if (mode == current) Icons.Filled.Check else null
+                              ) { onPick(mode) }
+                          }
+                      }
+                  },
+                  confirmButton = {},
                   dismissButton = {
                       TextButton(onClick = onDismiss) { Text("Cancel", color = Color.White) }
                   }
