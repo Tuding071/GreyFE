@@ -270,6 +270,7 @@ jobs:
           import androidx.compose.material.icons.filled.Sort
           import androidx.compose.material.icons.filled.BugReport
           import androidx.compose.material.icons.filled.Check
+          import androidx.compose.material.icons.filled.ContentCut
           import androidx.compose.material.icons.filled.Deselect
           import androidx.compose.material.icons.filled.Close
           import androidx.compose.material.icons.filled.Folder
@@ -1844,15 +1845,14 @@ jobs:
               var newFileOpen by remember { mutableStateOf(false) }
               var sortOpen by remember { mutableStateOf(false) }
               var addOpen by remember { mutableStateOf(false) }
+              var markListOpen by remember { mutableStateOf(false) }
               var detailsTargets by remember { mutableStateOf<List<File>?>(null) }
               var archivePrompt by remember { mutableStateOf<File?>(null) }
               var archiveWrongPassword by remember { mutableStateOf(false) }
 
-              // Something is marked or waiting to be pasted: the menu button blinks, menu rows get a dot
-              val pending = marked.isNotEmpty() || clipPaths.isNotEmpty()
+              // Something is waiting to be pasted: the menu button blinks, menu rows get a dot
+              val pending = clipPaths.isNotEmpty()
               val cancelLabel = when {
-                  marked.size > 1 -> "Cancel Marks (${marked.size})"
-                  marked.isNotEmpty() -> "Cancel Mark (1)"
                   clipExtract -> "Cancel Extract (${clipPaths.size})"
                   clipMove -> "Cancel Move (${clipPaths.size})"
                   else -> "Cancel Copy (${clipPaths.size})"
@@ -1863,6 +1863,7 @@ jobs:
                   value = if (markedSet.isEmpty()) null else measurePaths(markedSet.toList(), ListStats.entries)
               }
               val pulseOn = remember { mutableStateOf(false) }
+              LaunchedEffect(marked.isEmpty()) { if (marked.isEmpty()) markListOpen = false }
               LaunchedEffect(pending) {
                   if (pending) {
                       while (true) {
@@ -1881,8 +1882,7 @@ jobs:
                   if (marked.contains(p)) marked.remove(p) else marked.add(p)
               }
 
-              fun cancelPending() {
-                  marked.clear()
+              fun cancelClip() {
                   clipPaths = emptyList()
                   clipExtract = false
               }
@@ -2242,10 +2242,53 @@ jobs:
                                   onMenuToggle = { menuOpen = !menuOpen },
                                   onMenuDismiss = { menuOpen = false },
                                   menuPulse = pending,
-                                  centerText = if (tabs.getOrNull(activeIndex)?.dir != null && markedSet.isNotEmpty()) {
+                                  showMarkBar = tabs.getOrNull(activeIndex)?.dir != null && marked.isNotEmpty(),
+                                  markBar = {
                                       val mt = markedTotal
-                                      "${markedSet.size} marked" + (if (mt != null && !mt.partial) "  ·  " + formatSize(mt.bytes) else "")
-                                  } else null,
+                                      MarkBar(
+                                          count = markedSet.size,
+                                          sizeText = if (mt != null && !mt.partial) formatSize(mt.bytes) else "",
+                                          listOpen = markListOpen,
+                                          paths = if (markListOpen) marked.toList() else emptyList(),
+                                          canRename = marked.size == 1,
+                                          onCancel = { marked.clear() },
+                                          onToggleList = { markListOpen = !markListOpen },
+                                          onDelete = {
+                                              val t = marked.toList()
+                                              if (!readOnlyBlocked(t.map { File(it) })) {
+                                                  deleteTargets = t
+                                                  marked.clear()
+                                              }
+                                          },
+                                          onCopy = {
+                                              val t = marked.toList()
+                                              clipPaths = t
+                                              clipMove = false
+                                              clipExtract = false
+                                              marked.clear()
+                                              Toast.makeText(context, "${FileOps.items(t.size)} ready to paste", Toast.LENGTH_SHORT).show()
+                                          },
+                                          onCut = {
+                                              val t = marked.toList()
+                                              if (!readOnlyBlocked(t.map { File(it) })) {
+                                                  clipPaths = t
+                                                  clipMove = true
+                                                  clipExtract = false
+                                                  marked.clear()
+                                                  Toast.makeText(context, "${FileOps.items(t.size)} ready to move", Toast.LENGTH_SHORT).show()
+                                              }
+                                          },
+                                          onRename = {
+                                              val f = File(marked[0])
+                                              if (!readOnlyBlocked(listOf(f))) {
+                                                  renameTarget = f
+                                                  marked.clear()
+                                              }
+                                          },
+                                          onDetails = { detailsTargets = marked.toList().map { File(it) } },
+                                          onShare = { shareTargets(marked.toList()) }
+                                      )
+                                  },
                                   subtitle = if (tabs.getOrNull(activeIndex)?.dir != null) ListStats.text else {
                                       val homeCount = StorageRoots.get(context).size
                                       if (homeCount == 1) "1 storage" else "$homeCount storages"
@@ -2255,7 +2298,7 @@ jobs:
                                       // Pending actions pulse (white bg / black text) so they are not forgotten
                                       if (pending) {
                                           MenuRow(text = cancelLabel, dot = true, icon = Icons.Filled.Close) {
-                                              cancelPending()
+                                              cancelClip()
                                               close()
                                           }
                                       }
@@ -2268,31 +2311,6 @@ jobs:
                                       // Actions for the marked items (mark: press and hold a row, or tap its picture / icon)
                                       if (activeDir != null && marked.isNotEmpty()) {
                                           val targets = marked.toList()
-                                          if (targets.size == 1) {
-                                              MenuRow(text = "Rename", icon = Icons.Filled.Edit) {
-                                                  val f = File(targets[0])
-                                                  close()
-                                                  if (!readOnlyBlocked(listOf(f))) renameTarget = f
-                                              }
-                                          }
-                                          MenuRow(text = "Copy", icon = Icons.Filled.ContentCopy) {
-                                              clipPaths = targets
-                                              clipMove = false
-                                              clipExtract = false
-                                              marked.clear()
-                                              close()
-                                              Toast.makeText(context, "${FileOps.items(targets.size)} ready to paste", Toast.LENGTH_SHORT).show()
-                                          }
-                                          MenuRow(text = "Move", icon = Icons.Filled.DriveFileMove) {
-                                              close()
-                                              if (!readOnlyBlocked(targets.map { File(it) })) {
-                                                  clipPaths = targets
-                                                  clipMove = true
-                                                  clipExtract = false
-                                                  marked.clear()
-                                                  Toast.makeText(context, "${FileOps.items(targets.size)} ready to move", Toast.LENGTH_SHORT).show()
-                                              }
-                                          }
                                           val arcs = archivesIn(targets)
                                           if (arcs.isNotEmpty()) {
                                               MenuRow(text = "Extract", icon = Icons.Filled.Unarchive) {
@@ -2307,18 +2325,6 @@ jobs:
                                           MenuRow(text = "Archive (Zip)", icon = Icons.Filled.FolderZip) {
                                               close()
                                               if (!archiveBlocked(activeDir)) zipTargets = targets
-                                          }
-                                          MenuRow(text = "Share", icon = Icons.Filled.Share) {
-                                              close()
-                                              shareTargets(targets)
-                                          }
-                                          MenuRow(text = "Details", icon = Icons.Filled.Info) {
-                                              close()
-                                              detailsTargets = targets.map { File(it) }
-                                          }
-                                          MenuRow(text = "Delete", icon = Icons.Filled.Delete) {
-                                              close()
-                                              if (!readOnlyBlocked(targets.map { File(it) })) deleteTargets = targets
                                           }
                                       }
                                       if (activeDir != null) {
@@ -3092,7 +3098,8 @@ jobs:
               onMenuDismiss: () -> Unit,
               menuPulse: Boolean = false,
               subtitle: String? = null,
-              centerText: String? = null,
+              showMarkBar: Boolean = false,
+              markBar: @Composable () -> Unit = {},
               menuContent: (@Composable (closeMenu: () -> Unit) -> Unit)? = null
           ) {
               val scrollState = rememberScrollState()
@@ -3189,27 +3196,17 @@ jobs:
                       }
                   }
               }
-              // always drawn (a blank line on Home / while loading) so the header never changes height
-              Box(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 7.dp)) {
-                  Text(
-                      text = if (subtitle.isNullOrEmpty()) " " else subtitle,
-                      color = Color.White.copy(alpha = 0.55f),
-                      fontSize = 11.sp,
-                      maxLines = 1,
-                      modifier = Modifier.align(Alignment.CenterStart)
-                  )
-                  if (!centerText.isNullOrEmpty()) {
+              // always drawn (a blank line on Home / while loading); fixed height so marking never moves the list
+              Box(Modifier.fillMaxWidth().height(34.dp).padding(horizontal = 10.dp)) {
+                  if (showMarkBar) {
+                      markBar()
+                  } else {
                       Text(
-                          text = centerText,
-                          color = Color.Black,
+                          text = if (subtitle.isNullOrEmpty()) " " else subtitle,
+                          color = Color.White.copy(alpha = 0.55f),
                           fontSize = 11.sp,
-                          fontWeight = FontWeight.Medium,
                           maxLines = 1,
-                          modifier = Modifier
-                              .align(Alignment.Center)
-                              .clip(RoundedCornerShape(50))
-                              .background(Color.White)
-                              .padding(horizontal = 10.dp, vertical = 2.dp)
+                          modifier = Modifier.align(Alignment.Center)
                       )
                   }
               }
@@ -4536,6 +4533,126 @@ jobs:
                       }
                       FooterButton(if (allMarked) Icons.Filled.Deselect else Icons.Filled.SelectAll, "Mark all", Modifier.weight(1f)) { onMarkAll() }
                   }
+              }
+          }
+          @Composable
+          fun MarkIconButton(icon: ImageVector, desc: String, onClick: () -> Unit) {
+              val pressed = remember { mutableStateOf(false) }
+              Box(
+                  modifier = Modifier
+                      .width(34.dp)
+                      .fillMaxHeight()
+                      .background(if (pressed.value) Color.White else Color.Transparent)
+                      .pressFlash(pressed, onClick),
+                  contentAlignment = Alignment.Center
+              ) {
+                  Icon(
+                      imageVector = icon,
+                      contentDescription = desc,
+                      tint = if (pressed.value) Color.Black else Color.White.copy(alpha = 0.85f),
+                      modifier = Modifier.size(20.dp)
+                  )
+              }
+          }
+
+          // List of the marked files / folders, dropping down under the count pill (does not take the touches outside it)
+          @Composable
+          fun MarkedListPopup(paths: List<String>) {
+              val gap = with(LocalDensity.current) { 2.dp.roundToPx() }
+              val provider = remember(gap) {
+                  object : PopupPositionProvider {
+                      override fun calculatePosition(
+                          anchorBounds: IntRect,
+                          windowSize: IntSize,
+                          layoutDirection: LayoutDirection,
+                          popupContentSize: IntSize
+                      ): IntOffset {
+                          val x = (anchorBounds.left + anchorBounds.width / 2 - popupContentSize.width / 2)
+                              .coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width))
+                          return IntOffset(x, anchorBounds.bottom + gap)
+                      }
+                  }
+              }
+              Popup(
+                  popupPositionProvider = provider,
+                  properties = PopupProperties(focusable = false)
+              ) {
+                  LazyColumn(
+                      modifier = Modifier
+                          .width(300.dp)
+                          .heightIn(max = 280.dp)
+                          .clip(RoundedCornerShape(8.dp))
+                          .background(Color(0xFF333333))
+                          .padding(vertical = 4.dp)
+                  ) {
+                      items(paths) { p ->
+                          val f = File(p)
+                          Row(
+                              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+                              verticalAlignment = Alignment.CenterVertically
+                          ) {
+                              Icon(
+                                  imageVector = if (f.isDirectory) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
+                                  contentDescription = null,
+                                  tint = Color.White.copy(alpha = 0.7f),
+                                  modifier = Modifier.size(18.dp)
+                              )
+                              Spacer(Modifier.width(10.dp))
+                              Text(text = f.name, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                          }
+                      }
+                  }
+              }
+          }
+
+          // Replaces the counts line while something is marked: X, "N marked . size" (tap = list), then the actions
+          @Composable
+          fun MarkBar(
+              count: Int,
+              sizeText: String,
+              listOpen: Boolean,
+              paths: List<String>,
+              canRename: Boolean,
+              onCancel: () -> Unit,
+              onToggleList: () -> Unit,
+              onDelete: () -> Unit,
+              onCopy: () -> Unit,
+              onCut: () -> Unit,
+              onRename: () -> Unit,
+              onDetails: () -> Unit,
+              onShare: () -> Unit
+          ) {
+              Row(
+                  modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically
+              ) {
+                  MarkIconButton(Icons.Filled.Close, "Cancel marks") { onCancel() }
+                  Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                      Text(
+                          text = "$count marked" + (if (sizeText.isEmpty()) "" else "  ·  $sizeText") + (if (listOpen) "  ▴" else "  ▾"),
+                          color = Color.Black,
+                          fontSize = 11.sp,
+                          fontWeight = FontWeight.Medium,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                          modifier = Modifier
+                              .clip(RoundedCornerShape(50))
+                              .background(Color.White)
+                              .clickable(
+                                  interactionSource = remember { MutableInteractionSource() },
+                                  indication = null,
+                                  onClick = onToggleList
+                              )
+                              .padding(horizontal = 10.dp, vertical = 4.dp)
+                      )
+                      if (listOpen) MarkedListPopup(paths)
+                  }
+                  MarkIconButton(Icons.Filled.Delete, "Delete") { onDelete() }
+                  MarkIconButton(Icons.Filled.ContentCopy, "Copy") { onCopy() }
+                  MarkIconButton(Icons.Filled.ContentCut, "Cut") { onCut() }
+                  if (canRename) MarkIconButton(Icons.Filled.Edit, "Rename") { onRename() }
+                  MarkIconButton(Icons.Filled.Info, "Details") { onDetails() }
+                  MarkIconButton(Icons.Filled.Share, "Share") { onShare() }
               }
           }
           // Folder / file counts of the open folder, shown under the breadcrumbs
