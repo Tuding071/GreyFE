@@ -270,6 +270,8 @@ jobs:
           import androidx.compose.material.icons.filled.Sort
           import androidx.compose.material.icons.filled.BugReport
           import androidx.compose.material.icons.filled.Check
+          import androidx.compose.material.icons.filled.KeyboardArrowDown
+          import androidx.compose.material.icons.filled.KeyboardArrowUp
           import androidx.compose.material.icons.filled.ContentCut
           import androidx.compose.material.icons.filled.Deselect
           import androidx.compose.material.icons.filled.Close
@@ -328,6 +330,7 @@ jobs:
           import androidx.compose.ui.text.input.TextFieldValue
           import androidx.compose.ui.text.font.FontWeight
           import androidx.compose.ui.text.style.TextOverflow
+          import androidx.compose.ui.text.style.LineHeightStyle
           import androidx.compose.ui.unit.Dp
           import androidx.compose.ui.unit.IntOffset
           import androidx.compose.ui.unit.IntRect
@@ -2418,6 +2421,8 @@ jobs:
                                                       activeIndex++
                                                   } else if (totalX > needed && activeIndex > 0) {
                                                       activeIndex--
+                                                  } else if (totalX > needed && activeIndex == 0) {
+                                                      panelOpen = true
                                                   }
                                               }
                                           }
@@ -2469,7 +2474,7 @@ jobs:
                                                   },
                                                   onSwipeTab = { dir ->
                                                       val target = activeIndex + dir
-                                                      if (target in 0 until tabs.size) activeIndex = target
+                                                      if (target in 0 until tabs.size) activeIndex = target else if (target < 0) panelOpen = true
                                                   }
                                               )
                                           }
@@ -3206,7 +3211,7 @@ jobs:
                           color = Color.White.copy(alpha = 0.55f),
                           fontSize = 11.sp,
                           maxLines = 1,
-                          modifier = Modifier.align(Alignment.Center)
+                          modifier = Modifier.align(Alignment.CenterStart)
                       )
                   }
               }
@@ -4638,40 +4643,78 @@ jobs:
                           .onGloballyPositioned { anchorBottom = it.positionInWindow().y + it.size.height },
                       contentAlignment = Alignment.Center
                   ) {
+                      // Fixed size pill: [X] [count . size] [arrow], icons the same size and centered on the same line
                       Row(
-                          modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White),
+                          modifier = Modifier
+                              .width(112.dp)
+                              .height(28.dp)
+                              .clip(RoundedCornerShape(50))
+                              .background(Color.White),
                           verticalAlignment = Alignment.CenterVertically
                       ) {
                           Box(
                               modifier = Modifier
+                                  .width(28.dp)
+                                  .fillMaxHeight()
                                   .clickable(
                                       interactionSource = remember { MutableInteractionSource() },
                                       indication = null,
                                       onClick = onCancel
-                                  )
-                                  .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
+                                  ),
+                              contentAlignment = Alignment.Center
                           ) {
                               Icon(
                                   imageVector = Icons.Filled.Close,
                                   contentDescription = "Cancel marks",
                                   tint = Color.Black,
-                                  modifier = Modifier.size(14.dp)
+                                  modifier = Modifier.size(16.dp)
                               )
                           }
-                          Text(
-                              text = "$count marked" + (if (sizeText.isEmpty()) "" else "  ·  $sizeText") + (if (listOpen) "  ▴" else "  ▾"),
-                              color = Color.Black,
-                              fontSize = 11.sp,
-                              fontWeight = FontWeight.Medium,
-                              maxLines = 1,
+                          Box(
                               modifier = Modifier
+                                  .weight(1f)
+                                  .fillMaxHeight()
                                   .clickable(
                                       interactionSource = remember { MutableInteractionSource() },
                                       indication = null,
                                       onClick = onToggleList
+                                  ),
+                              contentAlignment = Alignment.Center
+                          ) {
+                              Text(
+                                  text = "$count" + (if (sizeText.isEmpty()) "" else "  ·  $sizeText"),
+                                  color = Color.Black,
+                                  fontWeight = FontWeight.Medium,
+                                  maxLines = 1,
+                                  softWrap = false,
+                                  style = TextStyle(
+                                      fontSize = 11.sp,
+                                      lineHeight = 14.sp,
+                                      lineHeightStyle = LineHeightStyle(
+                                          alignment = LineHeightStyle.Alignment.Center,
+                                          trim = LineHeightStyle.Trim.Both
+                                      )
                                   )
-                                  .padding(start = 2.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)
-                          )
+                              )
+                          }
+                          Box(
+                              modifier = Modifier
+                                  .width(24.dp)
+                                  .fillMaxHeight()
+                                  .clickable(
+                                      interactionSource = remember { MutableInteractionSource() },
+                                      indication = null,
+                                      onClick = onToggleList
+                                  ),
+                              contentAlignment = Alignment.Center
+                          ) {
+                              Icon(
+                                  imageVector = if (listOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                                  contentDescription = "Marked list",
+                                  tint = Color.Black,
+                                  modifier = Modifier.size(16.dp)
+                              )
+                          }
                       }
                       if (listOpen) MarkedListPopup(paths, anchorBottom, onDismissList)
                   }
