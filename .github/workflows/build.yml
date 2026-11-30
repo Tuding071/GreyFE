@@ -270,6 +270,8 @@ jobs:
           import androidx.compose.material.icons.filled.Sort
           import androidx.compose.material.icons.filled.BugReport
           import androidx.compose.material.icons.filled.Check
+          import androidx.compose.material.icons.filled.CropOriginal
+          import androidx.compose.material.icons.filled.Crop
           import androidx.compose.material.icons.filled.KeyboardArrowDown
           import androidx.compose.material.icons.filled.KeyboardArrowUp
           import androidx.compose.material.icons.filled.ContentCut
@@ -330,6 +332,8 @@ jobs:
           import androidx.compose.ui.text.input.TextFieldValue
           import androidx.compose.ui.text.font.FontWeight
           import androidx.compose.ui.text.style.TextOverflow
+          import androidx.compose.ui.text.input.KeyboardType
+          import androidx.compose.ui.text.style.TextAlign
           import androidx.compose.ui.text.style.LineHeightStyle
           import androidx.compose.ui.unit.Dp
           import androidx.compose.ui.unit.IntOffset
@@ -608,6 +612,19 @@ jobs:
                   context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, mode.key).apply()
               }
           }
+          // Thumbnails in the list: crop = fill the square (cropped), off = whole picture in its own aspect (default off)
+          object ThumbPrefs {
+              private const val PREFS = "thumb_prefs"
+              private const val KEY = "crop"
+              var crop by mutableStateOf(false)
+              fun load(context: Context) {
+                  crop = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
+              }
+              fun set(context: Context, value: Boolean) {
+                  crop = value
+                  context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, value).apply()
+              }
+          }
 
           // ---------- Formatting helpers ----------
           fun formatSize(bytes: Long): String {
@@ -626,6 +643,11 @@ jobs:
           }
 
           fun formatDate(millis: Long): String = dateFormat.get()!!.format(Date(millis))
+
+          private val dateFormatSec = ThreadLocal.withInitial {
+              SimpleDateFormat("d MMM yyyy, h:mm:ss a", Locale.getDefault())
+          }
+          fun formatDateSec(millis: Long): String = dateFormatSec.get()!!.format(Date(millis))
 
           val textExtensions = setOf(
               "txt", "yml", "yaml", "java", "kt", "kts", "xml", "json", "md", "csv", "tsv",
@@ -1809,6 +1831,7 @@ jobs:
               var hasPermission by remember { mutableStateOf(hasStoragePermission(context)) }
               var refreshTrigger by remember { mutableStateOf(0) }
               var sortMode by remember { mutableStateOf(SortPrefs.load(context)) }
+              remember { ThumbPrefs.load(context) }
 
               // Tabs
               val tabs = remember { mutableStateListOf<TabState>() }
@@ -2354,6 +2377,13 @@ jobs:
                                           Toast.makeText(context, "Tabs saved", Toast.LENGTH_SHORT).show()
                                           close()
                                       }
+                                      MenuRow(
+                                          text = "Crop thumbnails: " + (if (ThumbPrefs.crop) "On" else "Off"),
+                                          icon = if (ThumbPrefs.crop) Icons.Filled.Crop else Icons.Filled.CropOriginal
+                                      ) {
+                                          ThumbPrefs.set(context, !ThumbPrefs.crop)
+                                          close()
+                                      }
                                       MenuRow(text = "Logcat", icon = Icons.Filled.BugReport) {
                                           logcatOpen = true
                                           close()
@@ -2636,7 +2666,7 @@ jobs:
                       // Details of the long-pressed item(s)
                       val detailsList = detailsTargets
                       if (detailsList != null) {
-                          DetailsDialog(targets = detailsList, onDismiss = { detailsTargets = null })
+                          DetailsDialog(targets = detailsList, onDismiss = { detailsTargets = null }, onChanged = { afterFileOp() })
                       }
 
                       // Add New txt File ("New File" is selected, ".txt" stays; a name without an extension gets .txt)
@@ -3448,6 +3478,13 @@ jobs:
               var onCopyEntry: (Entry) -> Unit = {}
               var onSwipeTab: (Int) -> Unit = {}
               var onRefreshRequest: () -> Unit = {}
+              var cropThumbs = false
+                  set(value) {
+                      if (field != value) {
+                          field = value
+                          invalidate()
+                      }
+                  }
               var onSavePosition: (Int, Int) -> Unit = { _, _ -> }
 
               var marked: Set<String> = emptySet()
@@ -3510,6 +3547,7 @@ jobs:
                   const val F_APKARC = 4
                   const val F_PILL = 8
                   const val F_FOLDERTHUMB = 16
+                  const val F_VIDEO = 32
               }
 
               private var entries: List<Entry> = emptyList()
@@ -3623,6 +3661,7 @@ jobs:
                       } else {
                           if (!archive && (ThumbnailCache.isImage(e.name) || ThumbnailCache.isVideo(e.name) || ThumbnailCache.isApk(e.name))) f = f or F_THUMB
                           if (archive && ThumbnailCache.isApk(e.name) && e.size in 1L..(30L * 1024 * 1024)) f = f or F_APKARC
+                          if (!archive && ThumbnailCache.isVideo(e.name)) f = f or F_VIDEO
                           if (isTextName(e.name)) f = f or F_PILL
                       }
                       flags[i] = f
@@ -3818,16 +3857,17 @@ jobs:
                           fill.color = 0xFFFFFFFF.toInt()
                           rect.set(bx, by, bx + bs, by + bs)
                           c.drawRoundRect(rect, dp(4f), dp(4f), fill)
-                          drawThumb(c, fb, bx + dp(1f), by + dp(1f), bs - dp(2f), dp(3f))
+                          drawThumb(c, fb, bx + dp(1f), by + dp(1f), bs - dp(2f), dp(3f), true)
                       }
                   } else {
                       val th = if (f and (F_THUMB or F_APKARC) != 0) thumbs.get(thumbKey(i)) else null
                       if (th != null) {
-                          drawThumb(c, th, tx, ty, box, dp(8f))
+                          drawThumb(c, th, tx, ty, box, dp(8f), cropThumbs)
                       } else {
                           drawIcon(c, filePath, tx + box / 2f, ty + box / 2f, dp(26f), 0xFFB0BEC5.toInt())
                           drawIcon(c, foldPath, tx + box / 2f, ty + box / 2f, dp(26f), 0x66000000)
                       }
+                      if (f and F_VIDEO != 0) drawVideoBadge(c, tx, ty, box)
                   }
 
                   // ----- texts -----
@@ -3940,21 +3980,54 @@ jobs:
                   c.restore()
               }
 
-              // picture cropped to fill the square (like ContentScale.Crop), with rounded corners
-              private fun drawThumb(c: GCanvas, t: ListThumb, x: Float, y: Float, size: Float, radius: Float) {
+              // picture drawn in the square: cropped to fill it (crop = true) or whole, in its own aspect (crop = false)
+              private fun drawThumb(c: GCanvas, t: ListThumb, x: Float, y: Float, size: Float, radius: Float, crop: Boolean) {
                   val bw = t.bmp.width.toFloat()
                   val bh = t.bmp.height.toFloat()
                   if (bw <= 0f || bh <= 0f) return
-                  val s = Math.max(size / bw, size / bh)
+                  val s = if (crop) Math.max(size / bw, size / bh) else Math.min(size / bw, size / bh)
+                  val dw = bw * s
+                  val dh = bh * s
+                  val dx = x + (size - dw) / 2f
+                  val dy = y + (size - dh) / 2f
                   imgMatrix.reset()
                   imgMatrix.postScale(s, s)
-                  imgMatrix.postTranslate(x + (size - bw * s) / 2f, y + (size - bh * s) / 2f)
+                  imgMatrix.postTranslate(dx, dy)
                   t.shader.setLocalMatrix(imgMatrix)
                   shaderPaint.shader = t.shader
-                  rect.set(x, y, x + size, y + size)
-                  c.drawRoundRect(rect, radius, radius, shaderPaint)
+                  if (crop) {
+                      rect.set(x, y, x + size, y + size)
+                      c.drawRoundRect(rect, radius, radius, shaderPaint)
+                  } else {
+                      fill.style = android.graphics.Paint.Style.FILL
+                      fill.color = 0xFF2C2C2C.toInt()
+                      rect.set(x, y, x + size, y + size)
+                      c.drawRoundRect(rect, radius, radius, fill)
+                      rect.set(dx, dy, dx + dw, dy + dh)
+                      c.drawRoundRect(rect, radius / 2f, radius / 2f, shaderPaint)
+                  }
               }
 
+              // small video camera badge at the bottom right of a video's thumbnail (same place as the folder preview badge)
+              private val badgePath = GPath()
+              private fun drawVideoBadge(c: GCanvas, tx: Float, ty: Float, box: Float) {
+                  val bs = dp(18f)
+                  val bx = tx + box - bs
+                  val by = ty + box - bs
+                  fill.style = android.graphics.Paint.Style.FILL
+                  fill.color = 0xCC000000.toInt()
+                  rect.set(bx, by, bx + bs, by + bs)
+                  c.drawRoundRect(rect, dp(4f), dp(4f), fill)
+                  fill.color = 0xFFFFFFFF.toInt()
+                  rect.set(bx + dp(3f), by + dp(5.5f), bx + dp(11f), by + dp(12.5f))
+                  c.drawRoundRect(rect, dp(1.5f), dp(1.5f), fill)
+                  badgePath.reset()
+                  badgePath.moveTo(bx + dp(11.8f), by + dp(8f))
+                  badgePath.lineTo(bx + dp(15f), by + dp(5.8f))
+                  badgePath.lineTo(bx + dp(15f), by + dp(12.2f))
+                  badgePath.close()
+                  c.drawPath(badgePath, fill)
+              }
               // thumb size / position of the scroll bar (null when everything fits on screen)
               private fun thumbHeight(): Float = Math.max(dp(40f), height.toFloat() * height / (height + maxOffset))
 
@@ -4932,6 +5005,7 @@ jobs:
                                           if (inArchiveDir) onExtract(listOf(e.file)) { copyFileContent(context, e.file) } else copyFileContent(context, e.file)
                                       }
                                       v.onSwipeTab = onSwipeTab
+                                      v.cropThumbs = ThumbPrefs.crop
                                       v.onRefreshRequest = {
                                           refreshing = true
                                           loadKey++
@@ -5214,12 +5288,22 @@ jobs:
           }
 
           @Composable
-          fun DetailsDialog(targets: List<File>, onDismiss: () -> Unit) {
+          fun DetailsDialog(targets: List<File>, onDismiss: () -> Unit, onChanged: () -> Unit = {}) {
+              val context = LocalContext.current
               val entries = ListStats.entries
               val single = targets.size == 1
               val first = targets[0]
               val info = if (single) entries?.firstOrNull { it.file.absolutePath == first.absolutePath } else null
               val isDir = info?.isDir ?: first.isDirectory
+              var modified by remember(targets) { mutableStateOf(info?.modified ?: first.lastModified()) }
+              var editDate by remember { mutableStateOf(false) }
+              // A file inside an opened archive is read only, so its date can't be changed
+              val canEditDate = single && !(first.parentFile?.let { ArchiveSupport.isInside(context, it) } ?: false)
+              fun copyText(text: String) {
+                  val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                  cm.setPrimaryClip(ClipData.newPlainText("GreyFE", text))
+                  Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+              }
               // Folders are counted in the background (can take a while for big ones); closing the popup stops it
               val totals by produceState<DetailTotals?>(initialValue = null, key1 = targets) {
                   value = measurePaths(targets.map { it.absolutePath }, entries)
@@ -5247,15 +5331,24 @@ jobs:
                               .verticalScroll(rememberScrollState())
                               .padding(horizontal = 16.dp, vertical = 10.dp)
                       ) {
+                          // A line with an optional icon button at the right (copy / edit)
                           @Composable
-                          fun Line(label: String, value: String) {
-                              Text(label, color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp)
-                              Text(value, color = Color.White, fontSize = 14.sp, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                          fun Line(label: String, value: String, icon: ImageVector? = null, iconDesc: String = "", onIcon: () -> Unit = {}) {
+                              Row(verticalAlignment = Alignment.CenterVertically) {
+                                  Column(Modifier.weight(1f)) {
+                                      Text(label, color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp)
+                                      Text(value, color = Color.White, fontSize = 14.sp, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                                  }
+                                  if (icon != null) {
+                                      IconFlashButton(icon, iconDesc, boxSize = 36.dp, iconSize = 18.dp) { onIcon() }
+                                  }
+                              }
                               Spacer(Modifier.height(10.dp))
                           }
                           if (single) {
-                              Line("Name", first.name)
-                              Line("Location", first.parentFile?.absolutePath ?: "/")
+                              Line("Name", first.name, Icons.Filled.ContentCopy, "Copy name") { copyText(first.name) }
+                              // the copy button gives the whole path, including the file / folder name
+                              Line("Location", first.parentFile?.absolutePath ?: "/", Icons.Filled.ContentCopy, "Copy path") { copyText(first.absolutePath) }
                               Line(
                                   "Type",
                                   if (isDir) "Folder"
@@ -5276,14 +5369,109 @@ jobs:
                               Line("Contains", "$fl, $fo")
                           }
                           if (single) {
-                              Line("Modified", formatDate(info?.modified ?: first.lastModified()))
+                              if (canEditDate) {
+                                  Line("Modified", formatDateSec(modified), Icons.Filled.Edit, "Edit date") { editDate = true }
+                              } else {
+                                  Line("Modified", formatDateSec(modified))
+                              }
                           }
                       }
                       DialogButton(text = "Close", modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) { onDismiss() }
                   }
               }
+              if (editDate) {
+                  EditDateDialog(
+                      initial = modified,
+                      onDismiss = { editDate = false },
+                      onSave = { ms ->
+                          val ok = try { first.setLastModified(ms) } catch (e: Exception) { false }
+                          if (ok) {
+                              modified = ms
+                              editDate = false
+                              onChanged()
+                              Toast.makeText(context, "Date changed", Toast.LENGTH_SHORT).show()
+                          } else {
+                              Toast.makeText(context, "Could not change the date", Toast.LENGTH_SHORT).show()
+                          }
+                      }
+                  )
+              }
           }
 
+          // Edit the modified date: separate fields D M Y H Min Sec (24 hour clock)
+          @Composable
+          fun EditDateDialog(initial: Long, onDismiss: () -> Unit, onSave: (Long) -> Unit) {
+              val context = LocalContext.current
+              val cal = remember { java.util.Calendar.getInstance().apply { timeInMillis = initial } }
+              var d by remember { mutableStateOf(cal.get(java.util.Calendar.DAY_OF_MONTH).toString()) }
+              var mo by remember { mutableStateOf((cal.get(java.util.Calendar.MONTH) + 1).toString()) }
+              var y by remember { mutableStateOf(cal.get(java.util.Calendar.YEAR).toString()) }
+              var h by remember { mutableStateOf(cal.get(java.util.Calendar.HOUR_OF_DAY).toString()) }
+              var mi by remember { mutableStateOf(cal.get(java.util.Calendar.MINUTE).toString()) }
+              var s by remember { mutableStateOf(cal.get(java.util.Calendar.SECOND).toString()) }
+              Dialog(onDismissRequest = onDismiss) {
+                  Column(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .clip(RoundedCornerShape(14.dp))
+                          .background(Color(0xFF2A2A2A))
+                          .padding(16.dp)
+                  ) {
+                      Text("Edit modified date", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                      Spacer(Modifier.height(14.dp))
+                      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                          DateField("D", d, 1f, 2) { d = it }
+                          DateField("M", mo, 1f, 2) { mo = it }
+                          DateField("Y", y, 1.7f, 4) { y = it }
+                          DateField("H", h, 1f, 2) { h = it }
+                          DateField("Min", mi, 1f, 2) { mi = it }
+                          DateField("Sec", s, 1f, 2) { s = it }
+                      }
+                      Spacer(Modifier.height(16.dp))
+                      Row {
+                          DialogButton(text = "Cancel", modifier = Modifier.weight(1f)) { onDismiss() }
+                          Spacer(Modifier.width(8.dp))
+                          DialogButton(text = "Save", modifier = Modifier.weight(1f), primary = true) {
+                              try {
+                                  val c = java.util.Calendar.getInstance()
+                                  c.isLenient = false
+                                  c.clear()
+                                  c.set(y.toInt(), mo.toInt() - 1, d.toInt(), h.toInt(), mi.toInt(), s.toInt())
+                                  onSave(c.timeInMillis)
+                              } catch (e: Exception) {
+                                  Toast.makeText(context, "Not a valid date / time", Toast.LENGTH_SHORT).show()
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun RowScope.DateField(label: String, value: String, weight: Float, maxLen: Int, onChange: (String) -> Unit) {
+              Column(Modifier.weight(weight), horizontalAlignment = Alignment.CenterHorizontally) {
+                  Text(label, color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp)
+                  Spacer(Modifier.height(4.dp))
+                  Box(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .clip(RoundedCornerShape(8.dp))
+                          .background(Color.White.copy(alpha = 0.10f))
+                          .padding(vertical = 11.dp),
+                      contentAlignment = Alignment.Center
+                  ) {
+                      BasicTextField(
+                          value = value,
+                          onValueChange = { v -> if (v.length <= maxLen && v.all { it.isDigit() }) onChange(v) },
+                          singleLine = true,
+                          textStyle = TextStyle(color = Color.White, fontSize = 15.sp, textAlign = TextAlign.Center),
+                          cursorBrush = SolidColor(Color.White),
+                          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                          modifier = Modifier.fillMaxWidth()
+                      )
+                  }
+              }
+          }
           // Add New Folder: "New Folder" is already selected, so typing replaces it. Blank = "New Folder".
           @Composable
           fun NewFolderDialog(
