@@ -313,6 +313,7 @@ jobs:
           import androidx.compose.ui.layout.onGloballyPositioned
           import androidx.compose.ui.layout.onSizeChanged
           import androidx.compose.ui.layout.positionInParent
+          import androidx.compose.ui.layout.positionInWindow
           import androidx.compose.ui.platform.LocalContext
           import androidx.compose.ui.platform.LocalDensity
           import androidx.compose.ui.platform.LocalFocusManager
@@ -2253,11 +2254,11 @@ jobs:
                                           canRename = marked.size == 1,
                                           onCancel = { marked.clear() },
                                           onToggleList = { markListOpen = !markListOpen },
+                                          onDismissList = { markListOpen = false },
                                           onDelete = {
                                               val t = marked.toList()
                                               if (!readOnlyBlocked(t.map { File(it) })) {
                                                   deleteTargets = t
-                                                  marked.clear()
                                               }
                                           },
                                           onCopy = {
@@ -2282,7 +2283,6 @@ jobs:
                                               val f = File(marked[0])
                                               if (!readOnlyBlocked(listOf(f))) {
                                                   renameTarget = f
-                                                  marked.clear()
                                               }
                                           },
                                           onDetails = { detailsTargets = marked.toList().map { File(it) } },
@@ -2375,6 +2375,7 @@ jobs:
                                   modifier = Modifier
                                       .weight(1f)
                                       .fillMaxWidth()
+                                      .onGloballyPositioned { ListBounds.bottomPx = it.positionInWindow().y + it.size.height }
                                       .pointerInput(tabs.size, activeIndex) {
                                           // Swipe to switch tabs. It watches the touch BEFORE the list does
                                           // (Initial pass), so it works even when the finger starts on a list item.
@@ -2577,7 +2578,7 @@ jobs:
                                   if (err != null) {
                                       Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
                                   } else {
-                                      marked.remove(rt.absolutePath)
+                                      marked.clear()
                                       renameTarget = null
                                       afterFileOp()
                                       Toast.makeText(context, "Renamed", Toast.LENGTH_SHORT).show()
@@ -2602,8 +2603,7 @@ jobs:
                               confirmButton = {
                                   TextButton(onClick = {
                                       deleteTargets = null
-                                      marked.clear()
-                                      runOp("Deleting") { p -> FileOps.delete(dt, p) }
+                                      runOp("Deleting", after = { marked.removeAll { !File(it).exists() } }) { p -> FileOps.delete(dt, p) }
                                   }) { Text("Delete", color = Color(0xFFEF9A9A)) }
                               },
                               dismissButton = {
@@ -4536,29 +4536,32 @@ jobs:
               }
           }
           @Composable
-          fun MarkIconButton(icon: ImageVector, desc: String, onClick: () -> Unit) {
+          fun MarkIconButton(icon: ImageVector, desc: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
               val pressed = remember { mutableStateOf(false) }
               Box(
-                  modifier = Modifier
-                      .width(34.dp)
+                  modifier = modifier
                       .fillMaxHeight()
                       .background(if (pressed.value) Color.White else Color.Transparent)
-                      .pressFlash(pressed, onClick),
+                      .then(if (enabled) Modifier.pressFlash(pressed, onClick) else Modifier),
                   contentAlignment = Alignment.Center
               ) {
                   Icon(
                       imageVector = icon,
                       contentDescription = desc,
-                      tint = if (pressed.value) Color.Black else Color.White.copy(alpha = 0.85f),
+                      tint = if (!enabled) Color.White.copy(alpha = 0.25f) else if (pressed.value) Color.Black else Color.White.copy(alpha = 0.85f),
                       modifier = Modifier.size(20.dp)
                   )
               }
           }
 
-          // List of the marked files / folders, dropping down under the count pill (does not take the touches outside it)
+          // List of the marked files / folders, dropping down under the count pill. It grows down to the footer
+          // (never over it). A tap anywhere outside, or Back, collapses it.
           @Composable
-          fun MarkedListPopup(paths: List<String>) {
-              val gap = with(LocalDensity.current) { 2.dp.roundToPx() }
+          fun MarkedListPopup(paths: List<String>, anchorBottomPx: Float, onDismiss: () -> Unit) {
+              val density = LocalDensity.current
+              val gap = with(density) { 2.dp.roundToPx() }
+              val limit = ListBounds.bottomPx
+              val maxH = if (limit > anchorBottomPx + gap) with(density) { (limit - anchorBottomPx - gap).toDp() } else 280.dp
               val provider = remember(gap) {
                   object : PopupPositionProvider {
                       override fun calculatePosition(
@@ -4567,20 +4570,20 @@ jobs:
                           layoutDirection: LayoutDirection,
                           popupContentSize: IntSize
                       ): IntOffset {
-                          val x = (anchorBounds.left + anchorBounds.width / 2 - popupContentSize.width / 2)
-                              .coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width))
+                          val x = anchorBounds.left.coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width))
                           return IntOffset(x, anchorBounds.bottom + gap)
                       }
                   }
               }
               Popup(
                   popupPositionProvider = provider,
-                  properties = PopupProperties(focusable = false)
+                  onDismissRequest = onDismiss,
+                  properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true)
               ) {
                   LazyColumn(
                       modifier = Modifier
-                          .width(300.dp)
-                          .heightIn(max = 280.dp)
+                          .width(330.dp)
+                          .heightIn(max = maxH)
                           .clip(RoundedCornerShape(8.dp))
                           .background(Color(0xFF333333))
                           .padding(vertical = 4.dp)
@@ -4605,7 +4608,8 @@ jobs:
               }
           }
 
-          // Replaces the counts line while something is marked: X, "N marked . size" (tap = list), then the actions
+          // Replaces the counts line while something is marked: pill [X  N marked . size] (X cancels, the text opens
+          // the list), then the actions spread evenly over the rest of the width
           @Composable
           fun MarkBar(
               count: Int,
@@ -4615,6 +4619,7 @@ jobs:
               canRename: Boolean,
               onCancel: () -> Unit,
               onToggleList: () -> Unit,
+              onDismissList: () -> Unit,
               onDelete: () -> Unit,
               onCopy: () -> Unit,
               onCut: () -> Unit,
@@ -4622,38 +4627,66 @@ jobs:
               onDetails: () -> Unit,
               onShare: () -> Unit
           ) {
+              var anchorBottom by remember { mutableStateOf(0f) }
               Row(
-                  modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                  modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
                   verticalAlignment = Alignment.CenterVertically
               ) {
-                  MarkIconButton(Icons.Filled.Close, "Cancel marks") { onCancel() }
-                  Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                      Text(
-                          text = "$count marked" + (if (sizeText.isEmpty()) "" else "  ·  $sizeText") + (if (listOpen) "  ▴" else "  ▾"),
-                          color = Color.Black,
-                          fontSize = 11.sp,
-                          fontWeight = FontWeight.Medium,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                          modifier = Modifier
-                              .clip(RoundedCornerShape(50))
-                              .background(Color.White)
-                              .clickable(
-                                  interactionSource = remember { MutableInteractionSource() },
-                                  indication = null,
-                                  onClick = onToggleList
+                  Box(
+                      modifier = Modifier
+                          .fillMaxHeight()
+                          .onGloballyPositioned { anchorBottom = it.positionInWindow().y + it.size.height },
+                      contentAlignment = Alignment.Center
+                  ) {
+                      Row(
+                          modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White),
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          Box(
+                              modifier = Modifier
+                                  .clickable(
+                                      interactionSource = remember { MutableInteractionSource() },
+                                      indication = null,
+                                      onClick = onCancel
+                                  )
+                                  .padding(start = 10.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
+                          ) {
+                              Icon(
+                                  imageVector = Icons.Filled.Close,
+                                  contentDescription = "Cancel marks",
+                                  tint = Color.Black,
+                                  modifier = Modifier.size(14.dp)
                               )
-                              .padding(horizontal = 10.dp, vertical = 4.dp)
-                      )
-                      if (listOpen) MarkedListPopup(paths)
+                          }
+                          Text(
+                              text = "$count marked" + (if (sizeText.isEmpty()) "" else "  ·  $sizeText") + (if (listOpen) "  ▴" else "  ▾"),
+                              color = Color.Black,
+                              fontSize = 11.sp,
+                              fontWeight = FontWeight.Medium,
+                              maxLines = 1,
+                              modifier = Modifier
+                                  .clickable(
+                                      interactionSource = remember { MutableInteractionSource() },
+                                      indication = null,
+                                      onClick = onToggleList
+                                  )
+                                  .padding(start = 2.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)
+                          )
+                      }
+                      if (listOpen) MarkedListPopup(paths, anchorBottom, onDismissList)
                   }
-                  MarkIconButton(Icons.Filled.Delete, "Delete") { onDelete() }
-                  MarkIconButton(Icons.Filled.ContentCopy, "Copy") { onCopy() }
-                  MarkIconButton(Icons.Filled.ContentCut, "Cut") { onCut() }
-                  if (canRename) MarkIconButton(Icons.Filled.Edit, "Rename") { onRename() }
-                  MarkIconButton(Icons.Filled.Info, "Details") { onDetails() }
-                  MarkIconButton(Icons.Filled.Share, "Share") { onShare() }
+                  MarkIconButton(Icons.Filled.Delete, "Delete", Modifier.weight(1f)) { onDelete() }
+                  MarkIconButton(Icons.Filled.ContentCopy, "Copy", Modifier.weight(1f)) { onCopy() }
+                  MarkIconButton(Icons.Filled.ContentCut, "Cut", Modifier.weight(1f)) { onCut() }
+                  MarkIconButton(Icons.Filled.Edit, "Rename", Modifier.weight(1f), enabled = canRename) { onRename() }
+                  MarkIconButton(Icons.Filled.Info, "Details", Modifier.weight(1f)) { onDetails() }
+                  MarkIconButton(Icons.Filled.Share, "Share", Modifier.weight(1f)) { onShare() }
               }
+          }
+
+          // Bottom edge of the list area (= top of the footer / Find bar): the marked-items list stops there
+          object ListBounds {
+              var bottomPx by mutableStateOf(0f)
           }
           // Folder / file counts of the open folder, shown under the breadcrumbs
           object ListStats {
