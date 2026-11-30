@@ -270,6 +270,7 @@ jobs:
           import androidx.compose.material.icons.filled.Sort
           import androidx.compose.material.icons.filled.BugReport
           import androidx.compose.material.icons.filled.Check
+          import androidx.compose.material.icons.filled.Deselect
           import androidx.compose.material.icons.filled.Close
           import androidx.compose.material.icons.filled.Folder
           import androidx.compose.material.icons.filled.Home
@@ -327,6 +328,9 @@ jobs:
           import androidx.compose.ui.text.style.TextOverflow
           import androidx.compose.ui.unit.Dp
           import androidx.compose.ui.unit.IntOffset
+          import androidx.compose.ui.unit.IntRect
+          import androidx.compose.ui.unit.IntSize
+          import androidx.compose.ui.unit.LayoutDirection
           import androidx.compose.ui.unit.dp
           import androidx.compose.ui.unit.sp
           import androidx.compose.ui.viewinterop.AndroidView
@@ -335,6 +339,7 @@ jobs:
           import androidx.compose.material3.OutlinedTextFieldDefaults
           import androidx.compose.ui.window.Popup
           import androidx.compose.ui.window.PopupProperties
+          import androidx.compose.ui.window.PopupPositionProvider
           import androidx.core.content.ContextCompat
           import androidx.core.content.FileProvider
           import androidx.lifecycle.Lifecycle
@@ -1838,6 +1843,7 @@ jobs:
               var newFolderOpen by remember { mutableStateOf(false) }
               var newFileOpen by remember { mutableStateOf(false) }
               var sortOpen by remember { mutableStateOf(false) }
+              var addOpen by remember { mutableStateOf(false) }
               var detailsTargets by remember { mutableStateOf<List<File>?>(null) }
               var archivePrompt by remember { mutableStateOf<File?>(null) }
               var archiveWrongPassword by remember { mutableStateOf(false) }
@@ -2316,31 +2322,6 @@ jobs:
                                           }
                                       }
                                       if (activeDir != null) {
-                                          MenuRow(text = "Find", icon = Icons.Filled.Search) {
-                                              findOpen = true
-                                              close()
-                                          }
-                                      }
-                                      if (activeDir != null) {
-                                          MenuRow(text = "Mark all", icon = Icons.Filled.SelectAll) {
-                                              ListStats.entries?.forEach { e ->
-                                                  val p = e.file.absolutePath
-                                                  if (!marked.contains(p)) marked.add(p)
-                                              }
-                                              close()
-                                          }
-                                      }
-                                      if (activeDir != null && !ArchiveSupport.isInside(context, activeDir)) {
-                                          MenuRow(text = "Add New Folder", icon = Icons.Filled.CreateNewFolder) {
-                                              newFolderOpen = true
-                                              close()
-                                          }
-                                          MenuRow(text = "Add New txt File", icon = Icons.Filled.NoteAdd) {
-                                              newFileOpen = true
-                                              close()
-                                          }
-                                      }
-                                      if (activeDir != null) {
                                           val bookmarked = Bookmarks.isBookmarked(context, activeDir.absolutePath)
                                           MenuRow(text = if (bookmarked) "Remove bookmark" else "Add to bookmarks", icon = if (bookmarked) Icons.Filled.BookmarkRemove else Icons.Filled.BookmarkAdd) {
                                               if (bookmarked) {
@@ -2363,10 +2344,6 @@ jobs:
                                           SavedTabs.save(context, tokens)
                                           Toast.makeText(context, "Tabs saved", Toast.LENGTH_SHORT).show()
                                           close()
-                                      }
-                                      MenuRow(text = "Sort by: " + sortMode.label, icon = Icons.Filled.Sort) {
-                                          close()
-                                          sortOpen = true
                                       }
                                       MenuRow(text = "Logcat", icon = Icons.Filled.BugReport) {
                                           logcatOpen = true
@@ -2506,6 +2483,52 @@ jobs:
                                       onClose = { closeFind() }
                                   )
                               }
+                              // Footer: Find / Add / Sort / Mark all (the Find bar takes its place while searching)
+                              if (!findOpen && tabs.getOrNull(activeIndex)?.dir != null) {
+                                  val footDir = tabs.getOrNull(activeIndex)?.dir
+                                  val statsKey = ListStats.text
+                                  val footEntries = ListStats.entries
+                                  val allMarked = statsKey.isNotEmpty() && footEntries != null && footEntries.isNotEmpty() &&
+                                      markedSet.size >= footEntries.size && footEntries.all { markedSet.contains(it.file.absolutePath) }
+                                  FooterBar(
+                                      canAdd = footDir != null && !ArchiveSupport.isInside(context, footDir),
+                                      allMarked = allMarked,
+                                      addOpen = addOpen,
+                                      sortOpen = sortOpen,
+                                      sortMode = sortMode,
+                                      onFind = { findOpen = true },
+                                      onAddOpen = { addOpen = true },
+                                      onAddDismiss = { addOpen = false },
+                                      onNewFolder = {
+                                          addOpen = false
+                                          newFolderOpen = true
+                                      },
+                                      onNewFile = {
+                                          addOpen = false
+                                          newFileOpen = true
+                                      },
+                                      onSortOpen = { sortOpen = true },
+                                      onSortDismiss = { sortOpen = false },
+                                      onPickSort = { mode ->
+                                          sortMode = mode
+                                          SortPrefs.save(context, mode)
+                                          sortOpen = false
+                                      },
+                                      onMarkAll = {
+                                          val list = ListStats.entries
+                                          if (list != null && list.isNotEmpty()) {
+                                              val paths = list.map { it.file.absolutePath }
+                                              if (allMarked) {
+                                                  val drop = paths.toHashSet()
+                                                  marked.removeAll { it in drop }
+                                              } else {
+                                                  val have = markedSet
+                                                  marked.addAll(paths.filter { it !in have })
+                                              }
+                                          }
+                                      }
+                                  )
+                              }
                           }
 
                           // Pending close confirmation
@@ -2603,18 +2626,6 @@ jobs:
                       val detailsList = detailsTargets
                       if (detailsList != null) {
                           DetailsDialog(targets = detailsList, onDismiss = { detailsTargets = null })
-                      }
-
-                      if (sortOpen) {
-                          SortDialog(
-                              current = sortMode,
-                              onPick = { mode ->
-                                  sortMode = mode
-                                  SortPrefs.save(context, mode)
-                                  sortOpen = false
-                              },
-                              onDismiss = { sortOpen = false }
-                          )
                       }
 
                       // Add New txt File ("New File" is selected, ".txt" stays; a name without an extension gets .txt)
@@ -4426,6 +4437,107 @@ jobs:
           }
 
 
+          @Composable
+          fun FooterButton(icon: ImageVector, desc: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+              val pressed = remember { mutableStateOf(false) }
+              Box(
+                  modifier = modifier
+                      .height(46.dp)
+                      .background(if (pressed.value) Color.White else Color.Transparent)
+                      .pressFlash(pressed, onClick),
+                  contentAlignment = Alignment.Center
+              ) {
+                  Icon(
+                      imageVector = icon,
+                      contentDescription = desc,
+                      tint = if (pressed.value) Color.Black else Color.White.copy(alpha = 0.85f),
+                      modifier = Modifier.size(22.dp)
+                  )
+              }
+          }
+
+          // Drop-up menu: opens above its anchor (the footer button), centered on it and kept inside the screen
+          @Composable
+          fun DropUpMenu(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+              val gap = with(LocalDensity.current) { 6.dp.roundToPx() }
+              val provider = remember(gap) {
+                  object : PopupPositionProvider {
+                      override fun calculatePosition(
+                          anchorBounds: IntRect,
+                          windowSize: IntSize,
+                          layoutDirection: LayoutDirection,
+                          popupContentSize: IntSize
+                      ): IntOffset {
+                          val x = (anchorBounds.left + anchorBounds.width / 2 - popupContentSize.width / 2)
+                              .coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width))
+                          val y = maxOf(0, anchorBounds.top - popupContentSize.height - gap)
+                          return IntOffset(x, y)
+                      }
+                  }
+              }
+              Popup(
+                  popupPositionProvider = provider,
+                  onDismissRequest = onDismiss,
+                  properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true)
+              ) {
+                  Column(
+                      modifier = Modifier
+                          .width(220.dp)
+                          .clip(RoundedCornerShape(8.dp))
+                          .background(Color(0xFF333333))
+                          .padding(vertical = 4.dp),
+                      content = content
+                  )
+              }
+          }
+
+          // Footer under the list: Find, Add (drop-up), Sort (drop-up), Mark all / Unmark all. Icons only.
+          @Composable
+          fun FooterBar(
+              canAdd: Boolean,
+              allMarked: Boolean,
+              addOpen: Boolean,
+              sortOpen: Boolean,
+              sortMode: SortMode,
+              onFind: () -> Unit,
+              onAddOpen: () -> Unit,
+              onAddDismiss: () -> Unit,
+              onNewFolder: () -> Unit,
+              onNewFile: () -> Unit,
+              onSortOpen: () -> Unit,
+              onSortDismiss: () -> Unit,
+              onPickSort: (SortMode) -> Unit,
+              onMarkAll: () -> Unit
+          ) {
+              Column(Modifier.fillMaxWidth().background(Color(0xFF1E1E1E))) {
+                  Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.12f)))
+                  Row(Modifier.fillMaxWidth()) {
+                      FooterButton(Icons.Filled.Search, "Find", Modifier.weight(1f)) { onFind() }
+                      if (canAdd) {
+                          Box(Modifier.weight(1f)) {
+                              FooterButton(Icons.Filled.Add, "Add", Modifier.fillMaxWidth()) { onAddOpen() }
+                              if (addOpen) {
+                                  DropUpMenu(onDismiss = onAddDismiss) {
+                                      MenuRow(text = "Add New Folder", icon = Icons.Filled.CreateNewFolder) { onNewFolder() }
+                                      MenuRow(text = "Add New txt File", icon = Icons.Filled.NoteAdd) { onNewFile() }
+                                  }
+                              }
+                          }
+                      }
+                      Box(Modifier.weight(1f)) {
+                          FooterButton(Icons.Filled.Sort, "Sort", Modifier.fillMaxWidth()) { onSortOpen() }
+                          if (sortOpen) {
+                              DropUpMenu(onDismiss = onSortDismiss) {
+                                  SortMode.values().forEach { mode ->
+                                      MenuRow(text = mode.label, icon = if (mode == sortMode) Icons.Filled.Check else null) { onPickSort(mode) }
+                                  }
+                              }
+                          }
+                      }
+                      FooterButton(if (allMarked) Icons.Filled.Deselect else Icons.Filled.SelectAll, "Mark all", Modifier.weight(1f)) { onMarkAll() }
+                  }
+              }
+          }
           // Folder / file counts of the open folder, shown under the breadcrumbs
           object ListStats {
               var text by mutableStateOf("")
@@ -5008,29 +5120,6 @@ jobs:
                   confirmButton = {
                       TextButton(onClick = { onConfirm(value.text.trim().ifEmpty { initial }) }) { Text("OK", color = Color.White) }
                   },
-                  dismissButton = {
-                      TextButton(onClick = onDismiss) { Text("Cancel", color = Color.White) }
-                  }
-              )
-          }
-
-          @Composable
-          fun SortDialog(current: SortMode, onPick: (SortMode) -> Unit, onDismiss: () -> Unit) {
-              AlertDialog(
-                  onDismissRequest = onDismiss,
-                  containerColor = Color(0xFF2A2A2A),
-                  title = { Text("Sort by", color = Color.White) },
-                  text = {
-                      Column {
-                          SortMode.values().forEach { mode ->
-                              MenuRow(
-                                  text = mode.label,
-                                  icon = if (mode == current) Icons.Filled.Check else null
-                              ) { onPick(mode) }
-                          }
-                      }
-                  },
-                  confirmButton = {},
                   dismissButton = {
                       TextButton(onClick = onDismiss) { Text("Cancel", color = Color.White) }
                   }
