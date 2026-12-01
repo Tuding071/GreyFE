@@ -626,10 +626,11 @@ jobs:
                   crop = value
                   context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, value).apply()
               }
+          }
+
           // Fade used when switching tabs (the list view and Home read it)
           object TabFade {
               var alpha by mutableStateOf(1f)
-          }
           }
           // "Edit zip" switch in the menu: off at every start; while it is off nothing inside a zip / cbz can be changed
           object ZipEditMode {
