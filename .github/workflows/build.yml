@@ -2249,6 +2249,24 @@ jobs:
                   }
               }
 
+              // Changing something inside a zip / cbz needs the "Edit zip" switch in the menu
+              fun zipEditAllowed(f: File?): Boolean {
+                  if (f == null || !ArchiveSupport.isInside(context, f)) return true
+                  if (!ZipEditMode.enabled) {
+                      Toast.makeText(context, "Turn on Edit zip in the menu first", Toast.LENGTH_SHORT).show()
+                      return false
+                  }
+                  if (ArchiveSupport.kindOfVirtual(f.absolutePath) != "zip") {
+                      Toast.makeText(context, "Only zip / cbz files can be edited", Toast.LENGTH_SHORT).show()
+                      return false
+                  }
+                  return true
+              }
+
+              fun editBlocked(files: List<File>): Boolean {
+                  val inside = files.firstOrNull { ArchiveSupport.isInside(context, it) } ?: return false
+                  return !zipEditAllowed(inside)
+              }
               fun doPaste() {
                   val dest = tabs.getOrNull(activeIndex)?.dir ?: return
                   if (ArchiveSupport.isInside(context, dest)) {
@@ -2374,24 +2392,6 @@ jobs:
                   extractThen(files) { shareFiles(context, files) }
               }
 
-              // Changing something inside a zip / cbz needs the "Edit zip" switch in the menu
-              fun zipEditAllowed(f: File?): Boolean {
-                  if (f == null || !ArchiveSupport.isInside(context, f)) return true
-                  if (!ZipEditMode.enabled) {
-                      Toast.makeText(context, "Turn on Edit zip in the menu first", Toast.LENGTH_SHORT).show()
-                      return false
-                  }
-                  if (ArchiveSupport.kindOfVirtual(f.absolutePath) != "zip") {
-                      Toast.makeText(context, "Only zip / cbz files can be edited", Toast.LENGTH_SHORT).show()
-                      return false
-                  }
-                  return true
-              }
-
-              fun editBlocked(files: List<File>): Boolean {
-                  val inside = files.firstOrNull { ArchiveSupport.isInside(context, it) } ?: return false
-                  return !zipEditAllowed(inside)
-              }
               // Archive items can be marked and copied (= extracted), but not changed
               fun readOnlyBlocked(files: List<File>): Boolean {
                   if (files.any { ArchiveSupport.isInside(context, it) }) {
