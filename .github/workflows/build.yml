@@ -270,6 +270,8 @@ jobs:
           import androidx.compose.material.icons.filled.Sort
           import androidx.compose.material.icons.filled.BugReport
           import androidx.compose.material.icons.filled.Check
+          import androidx.compose.material.icons.filled.LockOpen
+          import androidx.compose.material.icons.filled.Lock
           import androidx.compose.material.icons.filled.CropOriginal
           import androidx.compose.material.icons.filled.Crop
           import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -625,6 +627,14 @@ jobs:
                   context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, value).apply()
               }
           }
+          // "Edit zip" switch in the menu: off at every start; while it is off nothing inside a zip / cbz can be changed
+          object ZipEditMode {
+              var enabled by mutableStateOf(false)
+          }
+
+          // exists on disk, or (inside an opened archive) in the archive's file list
+          fun pathExists(p: String): Boolean =
+              if (ArchiveSupport.isVirtualPath(p)) ArchiveSupport.virtualExists(p) else File(p).exists()
 
           // ---------- Formatting helpers ----------
           fun formatSize(bytes: Long): String {
@@ -1192,6 +1202,181 @@ jobs:
                   return out.filter { it.path.isNotEmpty() }
               }
 
+              // ----- editing a zip / cbz in place (zip kind only, written with zip4j) -----
+              fun kindOfVirtual(path: String): String? = locate(path)?.first?.kind
+
+              fun virtualExists(path: String): Boolean {
+                  val loc = locate(path) ?: return false
+                  val rel = loc.second
+                  if (rel.isEmpty()) return true
+                  return loc.first.entries.any { it.path == rel || it.path.startsWith("$rel/") }
+              }
+
+              private fun zipFor(s: ArchiveSession): ZipFile {
+                  val z = ZipFile(s.file)
+                  if (s.password != null) z.setPassword(s.password.toCharArray())
+                  return z
+              }
+
+              // STORE (no compression), AES-256 again when the zip has a password
+              private fun editParams(s: ArchiveSession, name: String, encrypt: Boolean): ZipParameters {
+                  return ZipParameters().apply {
+                      compressionMethod = CompressionMethod.STORE
+                      fileNameInZip = name
+                      if (encrypt && s.password != null) {
+                          isEncryptFiles = true
+                          encryptionMethod = EncryptionMethod.AES
+                          aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+                      }
+                  }
+              }
+
+              // Reads the file list again after a change (same session key, so tabs inside stay valid) and drops the
+              // extracted copies of the paths that changed
+              private fun refreshSession(s: ArchiveSession, touched: List<String>) {
+                  val fresh = list(s.kind, s.file, s.password).filter { it.path.isNotEmpty() }
+                  val ns = ArchiveSession(s.key, s.file, s.kind, s.password, fresh)
+                  synchronized(this) { sessions[s.key] = ns }
+                  val dr = destRootOf(ns)
+                  for (t in touched) if (t.isNotEmpty()) File(dr, t).deleteRecursively()
+              }
+
+              fun deleteVirtual(paths: List<String>, op: OpProgress): String {
+                  try {
+                      val s = locate(paths[0])?.first ?: return "Not inside an archive"
+                      if (s.kind != "zip") return "Only zip / cbz files can be edited"
+                      val rels = paths.mapNotNull { locate(it)?.second }.filter { it.isNotEmpty() }
+                      val zip = zipFor(s)
+                      val names = zip.fileHeaders
+                          .filter { h -> val n = cleanName(h.fileName); rels.any { n == it || n.startsWith("$it/") } }
+                          .map { it.fileName }
+                      if (names.isEmpty()) return "Nothing to delete"
+                      op.detail = "Rewriting ${s.file.name}..."
+                      zip.removeFiles(names)
+                      refreshSession(s, rels)
+                      return "Deleted ${FileOps.items(rels.size)}"
+                  } catch (e: Exception) {
+                      return "Edit failed: ${e.message ?: e.javaClass.simpleName}"
+                  }
+              }
+
+              fun renameVirtual(src: File, newName: String, op: OpProgress): String {
+                  try {
+                      val name = newName.trim()
+                      if (name.isEmpty()) return "Name can't be empty"
+                      if (name.contains('/')) return "Name can't contain /"
+                      val loc = locate(src.absolutePath) ?: return "Not inside an archive"
+                      val s = loc.first
+                      val rel = loc.second
+                      if (rel.isEmpty()) return "Can't rename the archive from inside"
+                      if (s.kind != "zip") return "Only zip / cbz files can be edited"
+                      if (name == rel.substringAfterLast('/')) return ""
+                      val parent = ArchiveSession.parentOf(rel)
+                      val newRel = if (parent.isEmpty()) name else "$parent/$name"
+                      if (s.entries.any { it.path == newRel || it.path.startsWith("$newRel/") }) return "\"$name\" already exists"
+                      val zip = zipFor(s)
+                      val map = LinkedHashMap<String, String>()
+                      for (h in zip.fileHeaders) {
+                          val n = cleanName(h.fileName)
+                          if (n == rel || n.startsWith("$rel/")) {
+                              val renamed = newRel + n.removePrefix(rel)
+                              map[h.fileName] = if (h.isDirectory) "$renamed/" else renamed
+                          }
+                      }
+                      if (map.isEmpty()) return "Not found"
+                      op.detail = "Rewriting ${s.file.name}..."
+                      zip.renameFiles(map)
+                      refreshSession(s, listOf(rel, newRel))
+                      return "Renamed"
+                  } catch (e: Exception) {
+                      return "Edit failed: ${e.message ?: e.javaClass.simpleName}"
+                  }
+              }
+
+              private fun uniqueIn(taken: Set<String>, name: String): String {
+                  if (!taken.contains(name)) return name
+                  val dot = name.lastIndexOf('.')
+                  val base = if (dot > 0) name.substring(0, dot) else name
+                  val ext = if (dot > 0) name.substring(dot) else ""
+                  var i = 1
+                  while (taken.contains("$base ($i)$ext")) i++
+                  return "$base ($i)$ext"
+              }
+
+              private fun addTree(zip: ZipFile, s: ArchiveSession, dir: File, base: String, op: OpProgress) {
+                  // the folder entry itself (keeps empty folders)
+                  zip.addStream(java.io.ByteArrayInputStream(ByteArray(0)), editParams(s, "$base/", false).apply { entrySize = 0L })
+                  val kids = dir.listFiles() ?: return
+                  for (k in kids) {
+                      if (op.cancelled.get()) throw OpCancelled()
+                      if (k.isDirectory) addTree(zip, s, k, base + "/" + k.name, op)
+                      else zip.addFile(k, editParams(s, base + "/" + k.name, true))
+                  }
+              }
+
+              // Copy / move real files and folders into a folder of a zip (a name that exists gets "(1)" added)
+              fun addTo(destDir: File, items: List<File>, move: Boolean, op: OpProgress): String {
+                  try {
+                      val loc = locate(destDir.absolutePath) ?: return "Not inside an archive"
+                      val s = loc.first
+                      val rel = loc.second
+                      if (s.kind != "zip") return "Only zip / cbz files can be edited"
+                      val zip = zipFor(s)
+                      val taken = HashSet<String>()
+                      s.children[rel]?.forEach { taken.add(it.path.substringAfterLast('/')) }
+                      val prefix = if (rel.isEmpty()) "" else "$rel/"
+                      var ok = 0
+                      var failed = 0
+                      var cancelled = false
+                      for ((i, src) in items.withIndex()) {
+                          if (op.cancelled.get()) { cancelled = true; break }
+                          op.detail = "${i + 1}/${items.size}  ${src.name}"
+                          op.fraction = i.toFloat() / items.size
+                          try {
+                              if (!src.exists()) { failed++; continue }
+                              val nm = uniqueIn(taken, src.name)
+                              taken.add(nm)
+                              if (src.isDirectory) addTree(zip, s, src, prefix + nm, op)
+                              else zip.addFile(src, editParams(s, prefix + nm, true))
+                              if (move) src.deleteRecursively()
+                              ok++
+                          } catch (e: OpCancelled) {
+                              cancelled = true
+                              break
+                          } catch (e: Exception) {
+                              failed++
+                          }
+                      }
+                      refreshSession(s, emptyList())
+                      val verb = if (move) "Moved" else "Copied"
+                      return when {
+                          cancelled -> "Cancelled ($verb $ok)"
+                          failed == 0 -> "$verb ${FileOps.items(ok)}"
+                          else -> "$verb $ok, $failed failed"
+                      }
+                  } catch (e: Exception) {
+                      return "Edit failed: ${e.message ?: e.javaClass.simpleName}"
+                  }
+              }
+
+              // New empty folder / file inside a zip (target = virtual path of the new item)
+              fun createIn(target: File, isDir: Boolean, op: OpProgress): String {
+                  try {
+                      val loc = locate(target.absolutePath) ?: return "Not inside an archive"
+                      val s = loc.first
+                      val rel = loc.second
+                      if (rel.isEmpty()) return "Not inside an archive"
+                      if (s.kind != "zip") return "Only zip / cbz files can be edited"
+                      val zip = zipFor(s)
+                      op.detail = "Rewriting ${s.file.name}..."
+                      val params = (if (isDir) editParams(s, "$rel/", false) else editParams(s, rel, true)).apply { entrySize = 0L }
+                      zip.addStream(java.io.ByteArrayInputStream(ByteArray(0)), params)
+                      refreshSession(s, emptyList())
+                      return if (isDir) "Folder created" else "File created"
+                  } catch (e: Exception) {
+                      return "Could not create: ${e.message ?: e.javaClass.simpleName}"
+                  }
+              }
               // ----- extracting single files / folders when opened or copied -----
               private fun wantedFiles(s: ArchiveSession, rel: String): List<ArcEntry> =
                   s.entries.filter { !it.isDir && (rel.isEmpty() || it.path == rel || it.path.startsWith("$rel/")) }
@@ -1470,6 +1655,7 @@ jobs:
               }
 
               fun delete(paths: List<String>, op: OpProgress): String {
+                  if (paths.isNotEmpty() && ArchiveSupport.isVirtualPath(paths[0])) return ArchiveSupport.deleteVirtual(paths, op)
                   var ok = 0
                   var failed = 0
                   for ((i, p) in paths.withIndex()) {
@@ -1558,10 +1744,73 @@ jobs:
                   return ext in setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v")
               }
 
+              fun isCbz(name: String): Boolean = name.lowercase().endsWith(".cbz")
+
+              // Digits compare as numbers (page2 before page10)
+              private fun naturalCompare(a: String, b: String): Int {
+                  var i = 0
+                  var j = 0
+                  while (i < a.length && j < b.length) {
+                      val ca = a[i]
+                      val cb = b[j]
+                      if (ca.isDigit() && cb.isDigit()) {
+                          var si = i
+                          while (si < a.length && a[si].isDigit()) si++
+                          var sj = j
+                          while (sj < b.length && b[sj].isDigit()) sj++
+                          val na = a.substring(i, si).trimStart('0')
+                          val nb = b.substring(j, sj).trimStart('0')
+                          if (na.length != nb.length) return na.length - nb.length
+                          val c = na.compareTo(nb)
+                          if (c != 0) return c
+                          i = si
+                          j = sj
+                      } else {
+                          if (ca != cb) return ca.compareTo(cb)
+                          i++
+                          j++
+                      }
+                  }
+                  return (a.length - i) - (b.length - j)
+              }
+
+              // Cover of a cbz: its first picture (natural order of the names). null = no picture / can't be read
+              private fun decodeCbzCover(file: File): Bitmap? {
+                  return java.util.zip.ZipFile(file).use { z ->
+                      var best: java.util.zip.ZipEntry? = null
+                      var bestName = ""
+                      val en = z.entries()
+                      while (en.hasMoreElements()) {
+                          val e = en.nextElement()
+                          if (e.isDirectory) continue
+                          val n = e.name.replace('\\', '/').lowercase()
+                          val leaf = n.substringAfterLast('/')
+                          if (n.startsWith("__macosx") || leaf.startsWith("._") || !isImage(leaf)) continue
+                          if (best == null || naturalCompare(n, bestName) < 0) {
+                              best = e
+                              bestName = n
+                          }
+                      }
+                      val pick = best
+                      if (pick == null || pick.size > 40L * 1024 * 1024) return@use null
+                      val bytes = z.getInputStream(pick).use { it.readBytes() }
+                      decodeSampledBytes(bytes, THUMB_SIZE)
+                  }
+              }
+
+              private fun decodeSampledBytes(bytes: ByteArray, targetSize: Int): Bitmap? {
+                  val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                  BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                  if (o.outWidth <= 0 || o.outHeight <= 0) return null
+                  var sample = 1
+                  while (o.outWidth / (sample * 2) >= targetSize && o.outHeight / (sample * 2) >= targetSize) sample *= 2
+                  val o2 = BitmapFactory.Options().apply { inSampleSize = sample }
+                  return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o2)
+              }
               suspend fun getThumbnail(context: Context, file: File, modified: Long): Bitmap? = withContext(Dispatchers.IO) {
                   val name = file.name
                   if (isApk(name)) return@withContext getApkIcon(context, file, modified)
-                  if (!isImage(name) && !isVideo(name)) return@withContext null
+                  if (!isImage(name) && !isVideo(name) && !isCbz(name)) return@withContext null
                   val key = keyFor("${file.absolutePath}:$modified")
                   memory.get(key)?.let { return@withContext it }
                   val t0 = System.nanoTime()
@@ -1570,6 +1819,7 @@ jobs:
                           when {
                               isImage(name) -> decodeSampledImage(file.absolutePath, THUMB_SIZE)
                               isVideo(name) -> extractVideoFrame(file.absolutePath)
+                              isCbz(name) -> decodeCbzCover(file)
                               else -> null
                           }
                       }
@@ -1872,6 +2122,7 @@ jobs:
               var newFileOpen by remember { mutableStateOf(false) }
               var sortOpen by remember { mutableStateOf(false) }
               var addOpen by remember { mutableStateOf(false) }
+              var zipEditWarn by remember { mutableStateOf(false) }
               var markListOpen by remember { mutableStateOf(false) }
               var detailsTargets by remember { mutableStateOf<List<File>?>(null) }
               var archivePrompt by remember { mutableStateOf<File?>(null) }
@@ -2000,7 +2251,18 @@ jobs:
 
               fun doPaste() {
                   val dest = tabs.getOrNull(activeIndex)?.dir ?: return
-                  if (archiveBlocked(dest)) return
+                  if (ArchiveSupport.isInside(context, dest)) {
+                      if (!zipEditAllowed(dest)) return
+                      val into = clipPaths
+                      if (clipExtract || into.any { ArchiveSupport.isVirtualPath(it) }) {
+                          Toast.makeText(context, "Copy it out of the archive first, then paste into the zip", Toast.LENGTH_SHORT).show()
+                          return
+                      }
+                      val mv = clipMove
+                      clipPaths = emptyList()
+                      runOp(if (mv) "Moving" else "Copying") { p -> ArchiveSupport.addTo(dest, into.map { File(it) }, mv, p) }
+                      return
+                  }
                   val paths = clipPaths
                   val move = clipMove
                   if (clipExtract) {
@@ -2112,6 +2374,24 @@ jobs:
                   extractThen(files) { shareFiles(context, files) }
               }
 
+              // Changing something inside a zip / cbz needs the "Edit zip" switch in the menu
+              fun zipEditAllowed(f: File?): Boolean {
+                  if (f == null || !ArchiveSupport.isInside(context, f)) return true
+                  if (!ZipEditMode.enabled) {
+                      Toast.makeText(context, "Turn on Edit zip in the menu first", Toast.LENGTH_SHORT).show()
+                      return false
+                  }
+                  if (ArchiveSupport.kindOfVirtual(f.absolutePath) != "zip") {
+                      Toast.makeText(context, "Only zip / cbz files can be edited", Toast.LENGTH_SHORT).show()
+                      return false
+                  }
+                  return true
+              }
+
+              fun editBlocked(files: List<File>): Boolean {
+                  val inside = files.firstOrNull { ArchiveSupport.isInside(context, it) } ?: return false
+                  return !zipEditAllowed(inside)
+              }
               // Archive items can be marked and copied (= extracted), but not changed
               fun readOnlyBlocked(files: List<File>): Boolean {
                   if (files.any { ArchiveSupport.isInside(context, it) }) {
@@ -2283,7 +2563,7 @@ jobs:
                                           onDismissList = { markListOpen = false },
                                           onDelete = {
                                               val t = marked.toList()
-                                              if (!readOnlyBlocked(t.map { File(it) })) {
+                                              if (!editBlocked(t.map { File(it) })) {
                                                   deleteTargets = t
                                               }
                                           },
@@ -2307,7 +2587,7 @@ jobs:
                                           },
                                           onRename = {
                                               val f = File(marked[0])
-                                              if (!readOnlyBlocked(listOf(f))) {
+                                              if (!editBlocked(listOf(f))) {
                                                   renameTarget = f
                                               }
                                           },
@@ -2375,6 +2655,13 @@ jobs:
                                           }
                                           SavedTabs.save(context, tokens)
                                           Toast.makeText(context, "Tabs saved", Toast.LENGTH_SHORT).show()
+                                          close()
+                                      }
+                                      MenuRow(
+                                          text = "Edit zip: " + (if (ZipEditMode.enabled) "On" else "Off"),
+                                          icon = if (ZipEditMode.enabled) Icons.Filled.LockOpen else Icons.Filled.Lock
+                                      ) {
+                                          if (ZipEditMode.enabled) ZipEditMode.enabled = false else zipEditWarn = true
                                           close()
                                       }
                                       MenuRow(
@@ -2533,13 +2820,13 @@ jobs:
                                   val allMarked = statsKey.isNotEmpty() && footEntries != null && footEntries.isNotEmpty() &&
                                       markedSet.size >= footEntries.size && footEntries.all { markedSet.contains(it.file.absolutePath) }
                                   FooterBar(
-                                      canAdd = footDir != null && !ArchiveSupport.isInside(context, footDir),
+                                      canAdd = footDir != null,
                                       allMarked = allMarked,
                                       addOpen = addOpen,
                                       sortOpen = sortOpen,
                                       sortMode = sortMode,
                                       onFind = { findOpen = true },
-                                      onAddOpen = { addOpen = true },
+                                      onAddOpen = { if (zipEditAllowed(footDir)) addOpen = true },
                                       onAddDismiss = { addOpen = false },
                                       onNewFolder = {
                                           addOpen = false
@@ -2609,6 +2896,10 @@ jobs:
                           RenameDialog(
                               file = rt,
                               onConfirm = { newName ->
+                                  if (ArchiveSupport.isVirtualPath(rt.absolutePath)) {
+                                      renameTarget = null
+                                      runOp("Renaming", after = { marked.removeAll { !pathExists(it) } }) { p -> ArchiveSupport.renameVirtual(rt, newName, p) }
+                                  } else {
                                   val err = FileOps.rename(rt, newName)
                                   if (err != null) {
                                       Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
@@ -2618,11 +2909,38 @@ jobs:
                                       afterFileOp()
                                       Toast.makeText(context, "Renamed", Toast.LENGTH_SHORT).show()
                                   }
+                                  }
                               },
                               onDismiss = { renameTarget = null }
                           )
                       }
 
+                      // Caution before turning on zip editing
+                      if (zipEditWarn) {
+                          AlertDialog(
+                              onDismissRequest = { zipEditWarn = false },
+                              title = { Text("Edit zip files?") },
+                              text = {
+                                  Text(
+                                      "Deleting, renaming and adding files inside a zip / cbz changes the zip file itself and can't be undone. " +
+                                          "Closing the app or running out of battery while it is being rewritten can damage it. " +
+                                          "Keep a copy of archives you care about. Only zip / cbz can be edited (not 7z, rar or tar)."
+                                  )
+                              },
+                              confirmButton = {
+                                  TextButton(onClick = {
+                                      ZipEditMode.enabled = true
+                                      zipEditWarn = false
+                                  }) { Text("Turn on", color = Color(0xFFEF9A9A)) }
+                              },
+                              dismissButton = {
+                                  TextButton(onClick = { zipEditWarn = false }) { Text("Cancel") }
+                              },
+                              containerColor = Color(0xFF2A2A2A),
+                              titleContentColor = Color.White,
+                              textContentColor = Color.White
+                          )
+                      }
                       // Delete with confirmation
                       val dt = deleteTargets
                       if (dt != null) {
@@ -2638,7 +2956,7 @@ jobs:
                               confirmButton = {
                                   TextButton(onClick = {
                                       deleteTargets = null
-                                      runOp("Deleting", after = { marked.removeAll { !File(it).exists() } }) { p -> FileOps.delete(dt, p) }
+                                      runOp("Deleting", after = { marked.removeAll { !pathExists(it) } }) { p -> FileOps.delete(dt, p) }
                                   }) { Text("Delete", color = Color(0xFFEF9A9A)) }
                               },
                               dismissButton = {
@@ -2681,6 +2999,14 @@ jobs:
                                   when {
                                       dir == null -> newFileOpen = false
                                       name.contains('/') -> Toast.makeText(context, "Name can't contain /", Toast.LENGTH_SHORT).show()
+                                      dir != null && ArchiveSupport.isInside(context, dir) -> {
+                                          if (!zipEditAllowed(dir)) newFileOpen = false
+                                          else if (ArchiveSupport.virtualExists(File(dir, name).absolutePath)) Toast.makeText(context, "\"$name\" already exists", Toast.LENGTH_SHORT).show()
+                                          else {
+                                              newFileOpen = false
+                                              runOp("Creating") { p -> ArchiveSupport.createIn(File(dir, name), false, p) }
+                                          }
+                                      }
                                       File(dir, name).exists() -> Toast.makeText(context, "\"$name\" already exists", Toast.LENGTH_SHORT).show()
                                       else -> {
                                           val ok = try { File(dir, name).createNewFile() } catch (e: Exception) { false }
@@ -2706,6 +3032,14 @@ jobs:
                                   when {
                                       dir == null -> newFolderOpen = false
                                       name.contains('/') -> Toast.makeText(context, "Name can't contain /", Toast.LENGTH_SHORT).show()
+                                      dir != null && ArchiveSupport.isInside(context, dir) -> {
+                                          if (!zipEditAllowed(dir)) newFolderOpen = false
+                                          else if (ArchiveSupport.virtualExists(File(dir, name).absolutePath)) Toast.makeText(context, "\"$name\" already exists", Toast.LENGTH_SHORT).show()
+                                          else {
+                                              newFolderOpen = false
+                                              runOp("Creating") { p -> ArchiveSupport.createIn(File(dir, name), true, p) }
+                                          }
+                                      }
                                       File(dir, name).exists() -> Toast.makeText(context, "\"$name\" already exists", Toast.LENGTH_SHORT).show()
                                       File(dir, name).mkdir() -> {
                                           newFolderOpen = false
@@ -3232,7 +3566,7 @@ jobs:
                   }
               }
               // always drawn (a blank line on Home / while loading); fixed height so marking never moves the list
-              Box(Modifier.fillMaxWidth().height(34.dp).padding(horizontal = 10.dp)) {
+              Box(Modifier.fillMaxWidth().height(34.dp).padding(horizontal = 4.dp)) {
                   if (showMarkBar) {
                       markBar()
                   } else {
@@ -3241,7 +3575,7 @@ jobs:
                           color = Color.White.copy(alpha = 0.55f),
                           fontSize = 11.sp,
                           maxLines = 1,
-                          modifier = Modifier.align(Alignment.CenterStart)
+                          modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp)
                       )
                   }
               }
@@ -3548,6 +3882,7 @@ jobs:
                   const val F_PILL = 8
                   const val F_FOLDERTHUMB = 16
                   const val F_VIDEO = 32
+                  const val F_CBZ = 64
               }
 
               private var entries: List<Entry> = emptyList()
@@ -3608,7 +3943,7 @@ jobs:
               private val selPath = GPath()
 
               // ----- thumbnails -----
-              // small (128 px) copies of the pictures; about 500 fit, so a whole screen-load ahead is kept
+              // small (160 px) copies of the pictures; about 400 fit, so a whole screen-load ahead is kept
               private val thumbs = object : LruCache<String, ListThumb>(48 * 1024 * 1024) {
                   override fun sizeOf(key: String, value: ListThumb): Int = value.bmp.byteCount
               }
@@ -3659,9 +3994,10 @@ jobs:
                           f = f or F_DIR
                           if (!archive) f = f or F_FOLDERTHUMB
                       } else {
-                          if (!archive && (ThumbnailCache.isImage(e.name) || ThumbnailCache.isVideo(e.name) || ThumbnailCache.isApk(e.name))) f = f or F_THUMB
+                          if (!archive && (ThumbnailCache.isImage(e.name) || ThumbnailCache.isVideo(e.name) || ThumbnailCache.isApk(e.name) || ThumbnailCache.isCbz(e.name))) f = f or F_THUMB
                           if (archive && ThumbnailCache.isApk(e.name) && e.size in 1L..(30L * 1024 * 1024)) f = f or F_APKARC
                           if (!archive && ThumbnailCache.isVideo(e.name)) f = f or F_VIDEO
+                          if (ThumbnailCache.isCbz(e.name)) f = f or F_CBZ
                           if (isTextName(e.name)) f = f or F_PILL
                       }
                       flags[i] = f
@@ -3671,12 +4007,16 @@ jobs:
                   invalidate()
               }
 
+              private var boxPx = 0f
               private fun computeRows() {
                   if (width <= 0 || height <= 0) return
                   val t0 = System.nanoTime()
                   val w = width.toFloat()
-                  val minH = Math.max(baseH, height) / 15
-                  val baseAvail = w - dp(8f) - dp(42f) - dp(12f) - rightPad
+                  val minH = Math.max(baseH, height) / 13
+                  // thumbnails grow with the row (13 rows fill the screen): the box is the row minus its 12 dp of spacing
+                  val boxN = Math.max(dp(42f), minH - dp(12f))
+                  boxPx = boxN
+                  val baseAvail = w - dp(8f) - boxN - dp(12f) - rightPad
                   rowTop[0] = 0
                   for (i in 0 until n) {
                       val e = entries[i]
@@ -3695,7 +4035,7 @@ jobs:
                       }
                       lines[i] = ln
                       val textH = ln * nameLineH + dp(2f) + subLineH
-                      val content = Math.max(dp(42f), textH)
+                      val content = Math.max(boxN, textH)
                       val h = Math.max(minH, (content + dp(12f)).toInt())
                       rowTop[i + 1] = rowTop[i] + h
                   }
@@ -3840,7 +4180,8 @@ jobs:
                   }
 
                   // ----- thumb box (42 dp) -----
-                  val box = dp(42f)
+                  val box = if (boxPx > 0f) boxPx else dp(42f)
+                  val sc = box / dp(42f)
                   val tx = dp(8f)
                   val ty = top + (rowH - box) / 2f
                   if (isDir) {
@@ -3848,10 +4189,10 @@ jobs:
                       fill.color = 0xFF3A3A3A.toInt()
                       rect.set(tx, ty, tx + box, ty + box)
                       c.drawRoundRect(rect, dp(8f), dp(8f), fill)
-                      drawIcon(c, folderPath, tx + box / 2f, ty + box / 2f, dp(28f), 0xFFE0B04F.toInt())
+                      drawIcon(c, folderPath, tx + box / 2f, ty + box / 2f, dp(28f) * sc, 0xFFE0B04F.toInt())
                       val fb = thumbs.get("f:" + thumbKey(i))
                       if (fb != null) {
-                          val bs = dp(20f)
+                          val bs = dp(20f) * sc
                           val bx = tx + box - bs
                           val by = ty + box - bs
                           fill.color = 0xFFFFFFFF.toInt()
@@ -3864,14 +4205,15 @@ jobs:
                       if (th != null) {
                           drawThumb(c, th, tx, ty, box, dp(8f), cropThumbs)
                       } else {
-                          drawIcon(c, filePath, tx + box / 2f, ty + box / 2f, dp(26f), 0xFFB0BEC5.toInt())
-                          drawIcon(c, foldPath, tx + box / 2f, ty + box / 2f, dp(26f), 0x66000000)
+                          drawIcon(c, filePath, tx + box / 2f, ty + box / 2f, dp(26f) * sc, 0xFFB0BEC5.toInt())
+                          drawIcon(c, foldPath, tx + box / 2f, ty + box / 2f, dp(26f) * sc, 0x66000000)
                       }
                       if (f and F_VIDEO != 0) drawVideoBadge(c, tx, ty, box)
+                      if (f and F_CBZ != 0) drawTextBadge(c, tx, ty, box, "CBZ")
                   }
 
                   // ----- texts -----
-                  val textX = dp(62f)
+                  val textX = tx + box + dp(12f)
                   val hasPill = f and F_PILL != 0
                   val rightEdge = w - rightPad - (if (hasPill) pillW + dp(8f) else 0f)
                   val ln = lines[i]
@@ -4008,25 +4350,47 @@ jobs:
                   }
               }
 
-              // small video camera badge at the bottom right of a video's thumbnail (same place as the folder preview badge)
+              // small badges at the bottom right of a thumbnail (same place as the folder preview badge); scaled with the row
               private val badgePath = GPath()
+              private val badgeTextPaint = GPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFFFFFFFF.toInt()
+                  typeface = android.graphics.Typeface.DEFAULT_BOLD
+                  textAlign = android.graphics.Paint.Align.CENTER
+              }
+
               private fun drawVideoBadge(c: GCanvas, tx: Float, ty: Float, box: Float) {
-                  val bs = dp(18f)
+                  val k = box / dp(42f)
+                  val bs = dp(18f) * k
                   val bx = tx + box - bs
                   val by = ty + box - bs
                   fill.style = android.graphics.Paint.Style.FILL
                   fill.color = 0xCC000000.toInt()
                   rect.set(bx, by, bx + bs, by + bs)
-                  c.drawRoundRect(rect, dp(4f), dp(4f), fill)
+                  c.drawRoundRect(rect, dp(4f) * k, dp(4f) * k, fill)
                   fill.color = 0xFFFFFFFF.toInt()
-                  rect.set(bx + dp(3f), by + dp(5.5f), bx + dp(11f), by + dp(12.5f))
-                  c.drawRoundRect(rect, dp(1.5f), dp(1.5f), fill)
+                  rect.set(bx + dp(3f) * k, by + dp(5.5f) * k, bx + dp(11f) * k, by + dp(12.5f) * k)
+                  c.drawRoundRect(rect, dp(1.5f) * k, dp(1.5f) * k, fill)
                   badgePath.reset()
-                  badgePath.moveTo(bx + dp(11.8f), by + dp(8f))
-                  badgePath.lineTo(bx + dp(15f), by + dp(5.8f))
-                  badgePath.lineTo(bx + dp(15f), by + dp(12.2f))
+                  badgePath.moveTo(bx + dp(11.8f) * k, by + dp(8f) * k)
+                  badgePath.lineTo(bx + dp(15f) * k, by + dp(5.8f) * k)
+                  badgePath.lineTo(bx + dp(15f) * k, by + dp(12.2f) * k)
                   badgePath.close()
                   c.drawPath(badgePath, fill)
+              }
+
+              private fun drawTextBadge(c: GCanvas, tx: Float, ty: Float, box: Float, text: String) {
+                  val k = box / dp(42f)
+                  val bw = dp(25f) * k
+                  val bh = dp(14f) * k
+                  val bx = tx + box - bw
+                  val by = ty + box - bh
+                  fill.style = android.graphics.Paint.Style.FILL
+                  fill.color = 0xCC000000.toInt()
+                  rect.set(bx, by, bx + bw, by + bh)
+                  c.drawRoundRect(rect, dp(4f) * k, dp(4f) * k, fill)
+                  badgeTextPaint.textSize = dp(8.5f) * k
+                  val m = badgeTextPaint.fontMetrics
+                  c.drawText(text, bx + bw / 2f, by + bh / 2f - (m.ascent + m.descent) / 2f, badgeTextPaint)
               }
               // thumb size / position of the scroll bar (null when everything fits on screen)
               private fun thumbHeight(): Float = Math.max(dp(40f), height.toFloat() * height / (height + maxOffset))
@@ -4149,8 +4513,8 @@ jobs:
               // fling is going to stop), nearest first, so a row already has its thumbnail when it scrolls into view.
               private fun shrink(b: Bitmap): Bitmap {
                   val m = Math.max(b.width, b.height)
-                  if (m <= 128) return b
-                  val s = 128f / m
+                  if (m <= 160) return b
+                  val s = 160f / m
                   return Bitmap.createScaledBitmap(b, Math.max(1, (b.width * s).toInt()), Math.max(1, (b.height * s).toInt()), true)
               }
 
@@ -4707,7 +5071,7 @@ jobs:
           ) {
               var anchorBottom by remember { mutableStateOf(0f) }
               Row(
-                  modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                  modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp),
                   verticalAlignment = Alignment.CenterVertically
               ) {
                   Box(
@@ -4719,7 +5083,7 @@ jobs:
                       // Fixed size pill: [X] [count . size] [arrow], icons the same size and centered on the same line
                       Row(
                           modifier = Modifier
-                              .width(112.dp)
+                              .width(126.dp)
                               .height(28.dp)
                               .clip(RoundedCornerShape(50))
                               .background(Color.White),
@@ -4755,7 +5119,7 @@ jobs:
                               contentAlignment = Alignment.Center
                           ) {
                               Text(
-                                  text = "$count" + (if (sizeText.isEmpty()) "" else "  ·  $sizeText"),
+                                  text = "$count" + (if (sizeText.isEmpty()) "" else " · $sizeText"),
                                   color = Color.Black,
                                   fontWeight = FontWeight.Medium,
                                   maxLines = 1,
@@ -4947,10 +5311,10 @@ jobs:
               // Pull-to-refresh is handled inside FileListView
               Box(modifier = Modifier.fillMaxSize()) {
                   BoxWithConstraints(Modifier.fillMaxSize()) {
-                      val rowMin: Dp = maxHeight / 15
+                      val rowMin: Dp = maxHeight / 13
 
                       if (sorted == null) {
-                          SkeletonRows(count = 15, rowHeight = rowMin)
+                          SkeletonRows(count = 13, rowHeight = rowMin)
                       } else {
                           val handleClick: (Entry) -> Unit = { entry ->
                                           // Opening (not selecting while items are marked) leaves the faint highlight on this row
