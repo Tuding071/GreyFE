@@ -626,6 +626,10 @@ jobs:
                   crop = value
                   context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, value).apply()
               }
+          // Fade used when switching tabs (the list view and Home read it)
+          object TabFade {
+              var alpha by mutableStateOf(1f)
+          }
           }
           // "Edit zip" switch in the menu: off at every start; while it is off nothing inside a zip / cbz can be changed
           object ZipEditMode {
@@ -1233,6 +1237,7 @@ jobs:
                       if (h.uncompressedSize > limit) return null
                       return zip.getInputStream(h).use { it.readBytes() }
                   } catch (e: Exception) {
+                      AppLog.w("zip thumbnail read failed for ${file.name}: ${e.javaClass.simpleName} ${e.message}")
                       return null
                   }
               }
@@ -1924,6 +1929,7 @@ jobs:
                   val o2 = BitmapFactory.Options().apply { inSampleSize = sample }
                   return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o2)
               }
+              private val extractLock = Any()
               // Picture inside an opened archive: already extracted -> from disk, otherwise read straight from the zip
               suspend fun getArchiveThumbnail(context: Context, file: File, modified: Long): Bitmap? = withContext(Dispatchers.IO) {
                   val key = keyFor("arc:${file.absolutePath}:$modified")
@@ -1931,7 +1937,18 @@ jobs:
                   val bmp = gate.withPermit {
                       loadOrGenerate(context, key) {
                           if (file.exists()) decodeSampledImage(file.absolutePath, THUMB_SIZE)
-                          else ArchiveSupport.readEntryBytes(file, 30L * 1024 * 1024)?.let { decodeSampledBytes(it, THUMB_SIZE) }
+                          else {
+                              val bytes = ArchiveSupport.readEntryBytes(file, 30L * 1024 * 1024)
+                              if (bytes != null) {
+                                  decodeSampledBytes(bytes, THUMB_SIZE)
+                              } else {
+                                  // 7z / rar / tar (or a zip that can't be read directly): unpack just this picture, one at a time
+                                  synchronized(extractLock) {
+                                      if (!file.exists()) ArchiveSupport.materialize(listOf(file), OpProgress("thumb"))
+                                  }
+                                  if (file.exists()) decodeSampledImage(file.absolutePath, THUMB_SIZE) else null
+                              }
+                          }
                       }
                   }
                   if (bmp != null) memory.put(key, bmp)
@@ -2218,6 +2235,18 @@ jobs:
               val tabs = remember { mutableStateListOf<TabState>() }
               var nextTabId by remember { mutableStateOf(1L) }
               var activeIndex by remember { mutableStateOf(0) }
+              // Switching tabs: the current list fades out first, then the next one appears and fades in
+              var displayIndex by remember { mutableStateOf(0) }
+              LaunchedEffect(activeIndex) {
+                  if (displayIndex != activeIndex) {
+                      val a = Animatable(TabFade.alpha)
+                      a.animateTo(0f, tween(90)) { TabFade.alpha = value }
+                      displayIndex = activeIndex
+                      a.animateTo(1f, tween(140)) { TabFade.alpha = value }
+                  } else {
+                      TabFade.alpha = 1f
+                  }
+              }
               var pendingCloseIndex by remember { mutableStateOf(-1) }
 
               var editorFile by remember { mutableStateOf<File?>(null) }
@@ -2876,34 +2905,22 @@ jobs:
                                           }
                                       }
                               ) {
-                                  AnimatedContent(
-                                      targetState = activeIndex,
-                                      transitionSpec = {
-                                          // Fast switch: 150 ms
-                                          // (slide only, no fade: fading a native list view makes it flicker)
-                                          if (targetState > initialState) {
-                                              slideInHorizontally(tween(150)) { it / 4 } togetherWith
-                                                  slideOutHorizontally(tween(150)) { -it / 4 }
-                                          } else {
-                                              slideInHorizontally(tween(150)) { -it / 4 } togetherWith
-                                                  slideOutHorizontally(tween(150)) { it / 4 }
-                                          }
-                                      },
-                                      modifier = Modifier.fillMaxSize().clipToBounds(),
-                                      label = "tabSwitch"
-                                  ) { idx ->
+                                  Box(Modifier.fillMaxSize().clipToBounds()) {
+                                      val idx = displayIndex
                                       val tab = tabs.getOrNull(idx)
                                       if (tab != null) {
                                           val dir = tab.dir
                                           if (dir == null) {
-                                              HomeScreen(
-                                                  refreshKey = refreshTrigger,
-                                                  onRefresh = {
-                                                      StorageRoots.clear()
-                                                      refreshTrigger++
-                                                  },
-                                                  onRootClick = { root -> tab.dir = root }
-                                              )
+                                              Box(Modifier.fillMaxSize().graphicsLayer { alpha = TabFade.alpha }) {
+                                                  HomeScreen(
+                                                      refreshKey = refreshTrigger,
+                                                      onRefresh = {
+                                                          StorageRoots.clear()
+                                                          refreshTrigger++
+                                                      },
+                                                      onRootClick = { root -> tab.dir = root }
+                                                  )
+                                              }
                                           } else {
                                               FileListScreen(
                                                   directory = dir,
@@ -4145,8 +4162,8 @@ jobs:
                       } else {
                           if (!archive && (ThumbnailCache.isImage(e.name) || ThumbnailCache.isVideo(e.name) || ThumbnailCache.isApk(e.name) || ThumbnailCache.isCbz(e.name))) f = f or F_THUMB
                           if (archive && ThumbnailCache.isApk(e.name) && e.size in 1L..(30L * 1024 * 1024)) f = f or F_APKARC
-                          // pictures inside a zip / cbz get a thumbnail too (read straight from the zip)
-                          if (zipArc && ThumbnailCache.isImage(e.name) && e.size in 1L..(30L * 1024 * 1024)) f = f or F_THUMB
+                          // pictures inside a zip / cbz get a thumbnail too (a zip is read directly, other archives unpack just that picture)
+                          if (archive && ThumbnailCache.isImage(e.name) && e.size in 1L..(if (zipArc) 30L * 1024 * 1024 else 12L * 1024 * 1024)) f = f or F_THUMB
                           kinds[i] = FileKinds.of(e.name).toByte()
                           if (!archive && ThumbnailCache.isVideo(e.name)) f = f or F_VIDEO
                           if (ThumbnailCache.isCbz(e.name)) f = f or F_CBZ
@@ -5542,6 +5559,7 @@ jobs:
                                       v.lastOpened = lastOpenedPath
                                       v.refreshing = refreshing
                                       v.setEntries(sorted, inArchiveDir, restorePos)
+                                      v.alpha = TabFade.alpha
                                   }
                               )
                           }
@@ -5554,14 +5572,19 @@ jobs:
           fun RenameDialog(file: File, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
               var text by remember { mutableStateOf(file.name) }
               AlertDialog(
+                  modifier = Modifier.fillMaxWidth(0.94f),
+                  properties = DialogProperties(usePlatformDefaultWidth = false),
                   onDismissRequest = onDismiss,
                   containerColor = Color(0xFF2A2A2A),
                   title = { Text("Rename", color = Color.White) },
                   text = {
                       OutlinedTextField(
                           value = text,
-                          onValueChange = { text = it },
-                          singleLine = true,
+                          onValueChange = { text = it.replace("\n", "").replace("\r", "") },
+                          singleLine = false,
+                          minLines = 2,
+                          maxLines = 6,
+                          modifier = Modifier.fillMaxWidth(),
                           colors = OutlinedTextFieldDefaults.colors(
                               focusedTextColor = Color.White,
                               unfocusedTextColor = Color.White,
