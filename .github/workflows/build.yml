@@ -1766,18 +1766,18 @@ jobs:
               }
 
               fun color(k: Int): Int = when (k) {
-                  TEXT -> 0xFFB0BEC5.toInt()
-                  CODE -> 0xFF26C6DA.toInt()
-                  IMAGE -> 0xFF66BB6A.toInt()
-                  VIDEO -> 0xFFAB47BC.toInt()
-                  AUDIO -> 0xFF42A5F5.toInt()
-                  ARCHIVE -> 0xFFFFA726.toInt()
-                  PDF -> 0xFFEF5350.toInt()
-                  APK -> 0xFF9CCC65.toInt()
-                  DOC -> 0xFF5C9DFF.toInt()
-                  SHEET -> 0xFF2EAD6B.toInt()
-                  SLIDES -> 0xFFFF8A3D.toInt()
-                  BOOK -> 0xFFC79A6B.toInt()
+                  TEXT -> 0xFF9EA7AD.toInt()
+                  CODE -> 0xFF6FB3BD.toInt()
+                  IMAGE -> 0xFF7FAE80.toInt()
+                  VIDEO -> 0xFF9F7FB5.toInt()
+                  AUDIO -> 0xFF6F9FCC.toInt()
+                  ARCHIVE -> 0xFFC4895A.toInt()
+                  PDF -> 0xFFC27070.toInt()
+                  APK -> 0xFF8DAF6A.toInt()
+                  DOC -> 0xFF6F93C9.toInt()
+                  SHEET -> 0xFF6FAE8A.toInt()
+                  SLIDES -> 0xFFC98F63.toInt()
+                  BOOK -> 0xFFB09474.toInt()
                   else -> 0xFFB0BEC5.toInt()
               }
 
@@ -4357,13 +4357,18 @@ jobs:
                       if (th != null) {
                           drawThumb(c, th, tx, ty, box, dp(8f), cropThumbs)
                       } else {
+                          // same rounded tile as the folders
+                          fill.style = android.graphics.Paint.Style.FILL
+                          fill.color = 0xFF3A3A3A.toInt()
+                          rect.set(tx, ty, tx + box, ty + box)
+                          c.drawRoundRect(rect, dp(8f), dp(8f), fill)
                           val kd = kinds[i].toInt()
                           val ip = iconPath(kd)
                           if (ip == null) {
-                              drawIcon(c, filePath, tx + box / 2f, ty + box / 2f, dp(26f) * sc, 0xFFB0BEC5.toInt())
+                              drawIcon(c, filePath, tx + box / 2f, ty + box / 2f, dp(26f) * sc, 0xFF8E999F.toInt())
                               drawIcon(c, foldPath, tx + box / 2f, ty + box / 2f, dp(26f) * sc, 0x66000000)
                           } else {
-                              drawIcon(c, ip, tx + box / 2f, ty + box / 2f, dp(28f) * sc, FileKinds.color(kd))
+                              drawIcon(c, ip, tx + box / 2f, ty + box / 2f, dp(26f) * sc, FileKinds.color(kd))
                           }
                       }
                       if (f and F_VIDEO != 0) drawVideoBadge(c, tx, ty, box)
@@ -4500,7 +4505,7 @@ jobs:
                       c.drawRoundRect(rect, radius, radius, shaderPaint)
                   } else {
                       fill.style = android.graphics.Paint.Style.FILL
-                      fill.color = 0xFF2C2C2C.toInt()
+                      fill.color = 0xFF3A3A3A.toInt()
                       rect.set(x, y, x + size, y + size)
                       c.drawRoundRect(rect, radius, radius, fill)
                       rect.set(dx, dy, dx + dw, dy + dh)
