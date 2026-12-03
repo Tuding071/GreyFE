@@ -580,6 +580,17 @@ jobs:
               @Synchronized
               fun clearRestore() { restore.clear() }
 
+              // The last saved position of a folder, without consuming anything (used when a tab comes back to the top)
+              @Synchronized
+              fun peek(path: String): IntArray? = saved[path]
+
+              // Folders whose tab is being switched to: their position is restored (one time)
+              private val tabArrivals = HashSet<String>()
+              @Synchronized
+              fun markTabArrival(path: String) { tabArrivals.add(path) }
+              @Synchronized
+              fun consumeTabArrival(path: String): Boolean = tabArrivals.remove(path)
+
               private var lastDir: String? = null
               private var topNext = false
 
@@ -2242,6 +2253,7 @@ jobs:
                   if (displayIndex != activeIndex) {
                       val a = Animatable(TabFade.alpha)
                       a.animateTo(0f, tween(90)) { TabFade.alpha = value }
+                      tabs.getOrNull(activeIndex)?.dir?.let { ScrollMemory.markTabArrival(it.absolutePath) }
                       displayIndex = activeIndex
                       a.animateTo(1f, tween(140)) { TabFade.alpha = value }
                   } else {
@@ -2923,26 +2935,28 @@ jobs:
                                                   )
                                               }
                                           } else {
-                                              FileListScreen(
-                                                  directory = dir,
-                                                  sortMode = sortMode,
-                                                  refreshKey = refreshTrigger,
-                                                  marked = markedSet,
-                                                  onToggleMark = { f -> toggleMark(f) },
-                                                  onLongPress = { f -> toggleMark(f) },
-                                                  onNavigate = { d -> tab.dir = d },
-                                                  onOpenArchive = { f -> startArchive(f) },
-                                                  onOpenText = { f -> editorFile = f },
-                                                  onExtract = { files, then -> extractThen(files, then) },
-                                                  onOpenImage = { images, index ->
-                                                      viewerImages = images
-                                                      viewerStartIndex = index
-                                                  },
-                                                  onSwipeTab = { dir ->
-                                                      val target = activeIndex + dir
-                                                      if (target in 0 until tabs.size) activeIndex = target else if (target < 0) panelOpen = true
-                                                  }
+                                              key(tab.id) {
+                                                  FileListScreen(
+                                                      directory = dir,
+                                                      sortMode = sortMode,
+                                                      refreshKey = refreshTrigger,
+                                                      marked = markedSet,
+                                                      onToggleMark = { f -> toggleMark(f) },
+                                                      onLongPress = { f -> toggleMark(f) },
+                                                      onNavigate = { d -> tab.dir = d },
+                                                      onOpenArchive = { f -> startArchive(f) },
+                                                      onOpenText = { f -> editorFile = f },
+                                                      onExtract = { files, then -> extractThen(files, then) },
+                                                      onOpenImage = { images, index ->
+                                                          viewerImages = images
+                                                          viewerStartIndex = index
+                                                      },
+                                                      onSwipeTab = { dir ->
+                                                          val target = activeIndex + dir
+                                                          if (target in 0 until tabs.size) activeIndex = target else if (target < 0) panelOpen = true
+                                                      }
                                               )
+                                              }
                                           }
                                       }
                                   }
@@ -5446,7 +5460,10 @@ jobs:
               // from opening a file (image, zip, ...), then it returns to the remembered position
               val dirPath = directory.absolutePath
               // The list view restores this position itself (null = start at the top)
-              val restorePos = remember(dirPath) { ScrollMemory.take(dirPath) }
+              val restorePos = remember(dirPath) {
+                  val taken = ScrollMemory.take(dirPath)
+                  if (ScrollMemory.consumeTabArrival(dirPath)) ScrollMemory.peek(dirPath) else taken
+              }
               var loadKey by remember { mutableStateOf(0) }
               var refreshing by remember { mutableStateOf(false) }
               var listing by remember(directory) { mutableStateOf(DirCache.get(directory.absolutePath)) }
