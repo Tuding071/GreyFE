@@ -1992,14 +1992,19 @@ jobs:
 
               // Preview of a folder: its first image (by name), shown as a small badge
               suspend fun getFolderThumbnail(context: Context, dir: File): Bitmap? = withContext(Dispatchers.IO) {
-                  val firstImage = try {
-                      dir.listFiles()?.filter { it.isFile && isImage(it.name) }
-                          ?.minByOrNull { it.name.lowercase() }
+                  // cover = first picture (by name); a folder with no picture uses its first video's frame
+                  val cover = try {
+                      val files = dir.listFiles()?.filter { it.isFile } ?: return@withContext null
+                      files.filter { isImage(it.name) }.minByOrNull { it.name.lowercase() }
+                          ?: files.filter { isVideo(it.name) }.minByOrNull { it.name.lowercase() }
                   } catch (e: Exception) { null } ?: return@withContext null
 
-                  val key = keyFor("folder:${dir.absolutePath}:${firstImage.name}:${firstImage.lastModified()}")
+                  val key = keyFor("folder:${dir.absolutePath}:${cover.name}:${cover.lastModified()}")
                   memory.get(key)?.let { return@withContext it }
-                  val bmp = loadOrGenerate(context, key) { decodeSampledImage(firstImage.absolutePath, THUMB_SIZE) }
+                  val bmp = loadOrGenerate(context, key) {
+                      if (isVideo(cover.name)) extractVideoFrame(cover.absolutePath)
+                      else decodeSampledImage(cover.absolutePath, THUMB_SIZE)
+                  }
                   if (bmp != null) memory.put(key, bmp)
                   bmp
               }
@@ -3738,7 +3743,7 @@ jobs:
                           color = Color.White.copy(alpha = 0.55f),
                           fontSize = 11.sp,
                           maxLines = 1,
-                          modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp)
+                          modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp)
                       )
                   }
               }
