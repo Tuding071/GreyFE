@@ -2420,6 +2420,14 @@ jobs:
               var numbering by remember { mutableStateOf<NumberingPlan?>(null) }
               var numberingOpen by remember { mutableStateOf(false) }
               val batchNumbers by remember { derivedStateOf { numbering?.let { p -> marked.withIndex().associate { (i, path) -> path to p.start + i } } ?: emptyMap() } }
+              val batchConflicts: List<String> = numbering?.let { plan ->
+                  val listed = ListStats.entries?.map { it.file.name }?.toSet() ?: emptySet()
+                  val markedNames = marked.map { File(it).name }.toSet()
+                  marked.mapIndexedNotNull { i, p ->
+                      val target = numberedName(plan.prefix, plan.start + i, File(p))
+                      if (target in listed && target !in markedNames) target else null
+                  }
+              } ?: emptyList()
               var deleteTargets by remember { mutableStateOf<List<String>?>(null) }
               // The running long task (shows the progress popup), see OpProgress
               var op by remember { mutableStateOf<OpProgress?>(null) }
@@ -2448,8 +2456,8 @@ jobs:
               }
               val pulseOn = remember { mutableStateOf(false) }
               LaunchedEffect(marked.isEmpty()) { if (marked.isEmpty()) markListOpen = false }
-              LaunchedEffect(pending) {
-                  if (pending) {
+              LaunchedEffect(pending || numbering != null) {
+                  if (pending || numbering != null) {
                       while (true) {
                           pulseOn.value = true
                           delay(500)
@@ -2463,7 +2471,8 @@ jobs:
 
               fun toggleMark(file: File) {
                   val p = file.absolutePath
-                  if (marked.contains(p)) marked.remove(p) else marked.add(p)
+                  if (marked.contains(p)) marked.remove(p)
+                      else if (numbering == null || !file.isDirectory) marked.add(p)
               }
 
               fun cancelClip() {
@@ -2898,6 +2907,7 @@ jobs:
                                               }
                                           },
                                           batchOn = numbering != null,
+                                          batchReady = batchConflicts.isEmpty(),
                                           onApply = {
                                               val plan = numbering
                                               if (plan != null && marked.isNotEmpty()) {
@@ -3002,7 +3012,7 @@ jobs:
                                               close()
                                           }
                                       } else {
-                                          MenuRow(text = "Stop batch rename", icon = Icons.Filled.Close) {
+                                          MenuRow(text = "Stop batch rename", dot = true, icon = Icons.Filled.Close) {
                                               numbering = null
                                               close()
                                           }
@@ -3146,6 +3156,27 @@ jobs:
                                       onClose = { closeFind() }
                                   )
                               }
+                              // Batch rename mode: a label in the middle of the screen, plus the names that already exist
+                              if (numbering != null && tabs.getOrNull(activeIndex)?.dir != null) {
+                                  Popup(alignment = Alignment.Center, properties = PopupProperties(focusable = false)) {
+                                      Column(
+                                          modifier = Modifier
+                                              .clip(RoundedCornerShape(10.dp))
+                                              .background(Color.White.copy(alpha = 0.82f))
+                                              .padding(horizontal = 16.dp, vertical = 9.dp),
+                                          horizontalAlignment = Alignment.CenterHorizontally
+                                      ) {
+                                          Text("Batch rename mode", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                          if (batchConflicts.isNotEmpty()) {
+                                              Text(
+                                                  "Already exists: " + batchConflicts.take(3).joinToString(", ") + (if (batchConflicts.size > 3) " ..." else ""),
+                                                  color = Color(0xFFB71C1C),
+                                                  fontSize = 11.sp
+                                              )
+                                          }
+                                      }
+                                  }
+                              }
                               // Footer: Find / Add / Sort / Mark all (the Find bar takes its place while searching)
                               if (!findOpen && tabs.getOrNull(activeIndex)?.dir != null) {
                                   val footDir = tabs.getOrNull(activeIndex)?.dir
@@ -3180,7 +3211,7 @@ jobs:
                                       onMarkAll = {
                                           val list = ListStats.entries
                                           if (list != null && list.isNotEmpty()) {
-                                              val paths = list.map { it.file.absolutePath }
+                                              val paths = list.filter { numbering == null || !it.isDir }.map { it.file.absolutePath }
                                               if (allMarked) {
                                                   val drop = paths.toHashSet()
                                                   marked.removeAll { it in drop }
@@ -3254,6 +3285,7 @@ jobs:
                               initial = numbering,
                               onStart = { plan ->
                                   numbering = plan
+                                  marked.clear()
                                   numberingOpen = false
                                   Toast.makeText(context, "Mark the files in order, then tap the check", Toast.LENGTH_SHORT).show()
                               },
@@ -5470,6 +5502,7 @@ jobs:
               onRename: () -> Unit,
               batchOn: Boolean = false,
               onApply: () -> Unit = {},
+              batchReady: Boolean = true,
               onDetails: () -> Unit,
               onShare: () -> Unit
           ) {
@@ -5559,16 +5592,16 @@ jobs:
                       }
                       if (listOpen) MarkedListPopup(paths, anchorBottom, onDismissList)
                   }
-                  MarkIconButton(Icons.Filled.Delete, "Delete", Modifier.weight(1f)) { onDelete() }
-                  MarkIconButton(Icons.Filled.ContentCopy, "Copy", Modifier.weight(1f)) { onCopy() }
-                  MarkIconButton(Icons.Filled.ContentCut, "Cut", Modifier.weight(1f)) { onCut() }
+                  MarkIconButton(Icons.Filled.Delete, "Delete", Modifier.weight(1f), enabled = !batchOn) { onDelete() }
+                  MarkIconButton(Icons.Filled.ContentCopy, "Copy", Modifier.weight(1f), enabled = !batchOn) { onCopy() }
+                  MarkIconButton(Icons.Filled.ContentCut, "Cut", Modifier.weight(1f), enabled = !batchOn) { onCut() }
                   if (batchOn) {
-                      MarkIconButton(Icons.Filled.Check, "Apply numbers", Modifier.weight(1f)) { onApply() }
+                      MarkIconButton(Icons.Filled.Check, "Apply numbers", Modifier.weight(1f), enabled = batchReady) { onApply() }
                   } else {
                       MarkIconButton(Icons.Filled.Edit, "Rename", Modifier.weight(1f), enabled = canRename) { onRename() }
                   }
                   MarkIconButton(Icons.Filled.Info, "Details", Modifier.weight(1f)) { onDetails() }
-                  MarkIconButton(Icons.Filled.Share, "Share", Modifier.weight(1f)) { onShare() }
+                  MarkIconButton(Icons.Filled.Share, "Share", Modifier.weight(1f), enabled = !batchOn) { onShare() }
               }
           }
 
