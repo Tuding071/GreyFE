@@ -79,6 +79,14 @@ jobs:
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.GET_CONTENT" />
+                          <action android:name="android.intent.action.OPEN_DOCUMENT" />
+                          <action android:name="android.intent.action.PICK" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.OPENABLE" />
+                          <data android:mimeType="*/*" />
+                      </intent-filter>
                   </activity>
 
                   <!-- Grey(Image Viewer): shows up in the "Open with" list of other apps -->
@@ -465,6 +473,49 @@ jobs:
               }
           }
 
+          // ---------- Pick mode: other apps ask GreyFE for a file ----------
+          object PickRequest {
+              var active by mutableStateOf(false)
+              var accept: List<String> = listOf("*/*")
+              var host: android.app.Activity? = null
+              val actions = setOf(Intent.ACTION_GET_CONTENT, Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_PICK)
+
+              fun start(activity: android.app.Activity, i: Intent) {
+                  val extra = i.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList() ?: emptyList()
+                  val type = i.type
+                  accept = when {
+                      extra.isNotEmpty() -> extra
+                      !type.isNullOrBlank() -> listOf(type)
+                      else -> listOf("*/*")
+                  }
+                  host = activity
+                  active = true
+              }
+
+              fun mimeOf(file: File): String =
+                  MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
+
+              fun accepts(file: File): Boolean {
+                  val mime = mimeOf(file)
+                  return accept.any { a -> a == "*/*" || a == mime || (a.endsWith("/*") && mime.startsWith(a.removeSuffix("*"))) }
+              }
+
+              fun pick(file: File) {
+                  val act = host ?: return
+                  val uri = FileProvider.getUriForFile(act, act.packageName + ".fileprovider", file)
+                  val data = Intent().setDataAndType(uri, mimeOf(file)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                  act.setResult(android.app.Activity.RESULT_OK, data)
+                  active = false
+                  host = null
+                  act.finish()
+              }
+          }
+
+          fun pickFileTap(context: Context, file: File) {
+              if (PickRequest.accepts(file)) PickRequest.pick(file)
+              else Toast.makeText(context, "This file type can't be picked here", Toast.LENGTH_SHORT).show()
+          }
+
           class MainActivity : ComponentActivity() {
               override fun onNewIntent(intent: Intent) {
                   super.onNewIntent(intent)
@@ -473,6 +524,8 @@ jobs:
               }
 
               private fun handleIncoming(i: Intent?) {
+                  val act = i?.action
+                  if (i != null && act != null && act in PickRequest.actions) { PickRequest.start(this, i); return }
                   if (i == null || i.action != Intent.ACTION_VIEW) return
                   val uri = i.data ?: return
                   val cls = i.component?.className ?: ""
@@ -2939,7 +2992,7 @@ jobs:
                                           onShare = { shareTargets(marked.toList()) }
                                       )
                                   },
-                                  subtitle = if (tabs.getOrNull(activeIndex)?.dir != null) (numbering?.let { "Numbering: ${it.prefix}${it.start}, ${it.prefix}${it.start + 1} ..." } ?: ListStats.text) else {
+                                  subtitle = if (tabs.getOrNull(activeIndex)?.dir != null) (numbering?.let { "Numbering: ${it.prefix}${it.start}, ${it.prefix}${it.start + 1} ..." } ?: (if (PickRequest.active) "Tap a file to pick it" else ListStats.text)) else {
                                       val homeCount = StorageRoots.get(context).size
                                       if (homeCount == 1) "1 storage" else "$homeCount storages"
                                   },
@@ -5774,6 +5827,7 @@ jobs:
                                           // (inside an opened archive the highlight stays on the zip itself)
                           if (marked.isEmpty() && !ArchiveSupport.isInside(context, directory)) LastOpened.path = entry.file.absolutePath
                                           when {
+                                              PickRequest.active && !entry.isDir -> pickFileTap(context, entry.file)
                                               // While items are marked, a tap toggles the mark (multi-select)
                                               marked.isNotEmpty() -> onToggleMark(entry.file)
                                               entry.isDir -> {
