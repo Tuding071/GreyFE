@@ -543,6 +543,8 @@ jobs:
               private fun handleIncoming(i: Intent?) {
                   val act = i?.action
                   if (i != null && act != null && act in PickRequest.actions) { PickRequest.start(this, i); return }
+                  PickRequest.active = false
+                  PickRequest.host = null
                   if (i == null || i.action != Intent.ACTION_VIEW) return
                   val uri = i.data ?: return
                   val cls = i.component?.className ?: ""
@@ -2984,6 +2986,7 @@ jobs:
                                           multiSel = marked.size > 1 || (PickRequest.active && marked.isNotEmpty()),
                                           onMultiConfirm = { confirmMulti() },
                                           multiLabel = if (PickRequest.active) "Pick" else "Batch rename",
+                                          picking = PickRequest.active,
                                           onApply = {
                                               val plan = numbering
                                               if (plan != null && marked.isNotEmpty()) {
@@ -5582,11 +5585,12 @@ jobs:
               batchReady: Boolean = true,
               multiSel: Boolean = false,
               multiLabel: String = "Batch rename",
+              picking: Boolean = false,
               onMultiConfirm: () -> Unit = {},
               onDetails: () -> Unit,
               onShare: () -> Unit
           ) {
-              val lockedSel = batchOn || multiSel
+              val lockedSel = batchOn || picking
               var anchorBottom by remember { mutableStateOf(0f) }
               Row(
                   modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp),
