@@ -2908,6 +2908,8 @@ jobs:
                                           },
                                           batchOn = numbering != null,
                                           batchReady = batchConflicts.isEmpty(),
+                                          multiSel = marked.size > 1,
+                                          onMultiConfirm = { numberingOpen = true },
                                           onApply = {
                                               val plan = numbering
                                               if (plan != null && marked.isNotEmpty()) {
@@ -5504,9 +5506,12 @@ jobs:
               batchOn: Boolean = false,
               onApply: () -> Unit = {},
               batchReady: Boolean = true,
+              multiSel: Boolean = false,
+              onMultiConfirm: () -> Unit = {},
               onDetails: () -> Unit,
               onShare: () -> Unit
           ) {
+              val lockedSel = batchOn || multiSel
               var anchorBottom by remember { mutableStateOf(0f) }
               Row(
                   modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp),
@@ -5593,16 +5598,18 @@ jobs:
                       }
                       if (listOpen) MarkedListPopup(paths, anchorBottom, onDismissList)
                   }
-                  MarkIconButton(Icons.Filled.Delete, "Delete", Modifier.weight(1f), enabled = !batchOn) { onDelete() }
-                  MarkIconButton(Icons.Filled.ContentCopy, "Copy", Modifier.weight(1f), enabled = !batchOn) { onCopy() }
-                  MarkIconButton(Icons.Filled.ContentCut, "Cut", Modifier.weight(1f), enabled = !batchOn) { onCut() }
+                  MarkIconButton(Icons.Filled.Delete, "Delete", Modifier.weight(1f), enabled = !lockedSel) { onDelete() }
+                  MarkIconButton(Icons.Filled.ContentCopy, "Copy", Modifier.weight(1f), enabled = !lockedSel) { onCopy() }
+                  MarkIconButton(Icons.Filled.ContentCut, "Cut", Modifier.weight(1f), enabled = !lockedSel) { onCut() }
                   if (batchOn) {
                       MarkIconButton(Icons.Filled.Check, "Apply numbers", Modifier.weight(1f), enabled = batchReady) { onApply() }
+                  } else if (multiSel) {
+                      MarkIconButton(Icons.Filled.Check, "Batch rename", Modifier.weight(1f)) { onMultiConfirm() }
                   } else {
                       MarkIconButton(Icons.Filled.Edit, "Rename", Modifier.weight(1f), enabled = canRename) { onRename() }
                   }
                   MarkIconButton(Icons.Filled.Info, "Details", Modifier.weight(1f)) { onDetails() }
-                  MarkIconButton(Icons.Filled.Share, "Share", Modifier.weight(1f), enabled = !batchOn) { onShare() }
+                  MarkIconButton(Icons.Filled.Share, "Share", Modifier.weight(1f), enabled = !lockedSel) { onShare() }
               }
           }
 
