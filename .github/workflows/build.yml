@@ -5682,7 +5682,7 @@ jobs:
                   MarkIconButton(Icons.Filled.ContentCut, "Cut", Modifier.weight(1f), enabled = !lockedSel) { onCut() }
                   if (batchOn) {
                       MarkIconButton(Icons.Filled.Check, "Apply numbers", Modifier.weight(1f), enabled = batchReady) { onApply() }
-                  } else if (multiSel) {
+                  } else if (picking) {
                       MarkIconButton(Icons.Filled.Check, multiLabel, Modifier.weight(1f)) { onMultiConfirm() }
                   } else {
                       MarkIconButton(Icons.Filled.Edit, "Rename", Modifier.weight(1f), enabled = canRename) { onRename() }
