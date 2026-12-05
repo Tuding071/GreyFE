@@ -476,6 +476,7 @@ jobs:
           // ---------- Pick mode: other apps ask GreyFE for a file ----------
           object PickRequest {
               var active by mutableStateOf(false)
+              var multiple = false
               var accept: List<String> = listOf("*/*")
               var host: android.app.Activity? = null
               val actions = setOf(Intent.ACTION_GET_CONTENT, Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_PICK)
@@ -488,6 +489,7 @@ jobs:
                       !type.isNullOrBlank() -> listOf(type)
                       else -> listOf("*/*")
                   }
+                  multiple = i.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
                   host = activity
                   active = true
               }
@@ -509,6 +511,21 @@ jobs:
                   host = null
                   act.finish()
               }
+          }
+
+          fun pickManyFiles(files: List<File>) {
+              val act = PickRequest.host ?: return
+              val ok = files.filter { PickRequest.accepts(it) }
+              if (ok.isEmpty()) return
+              val uris = ok.map { FileProvider.getUriForFile(act, act.packageName + ".fileprovider", it) }
+              val clip = android.content.ClipData.newUri(act.contentResolver, "files", uris[0])
+              for (u in uris.drop(1)) clip.addItem(android.content.ClipData.Item(u))
+              val data = Intent().setData(uris[0]).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              data.clipData = clip
+              act.setResult(android.app.Activity.RESULT_OK, data)
+              PickRequest.active = false
+              PickRequest.host = null
+              act.finish()
           }
 
           fun pickFileTap(context: Context, file: File) {
@@ -2473,6 +2490,9 @@ jobs:
               var numbering by remember { mutableStateOf<NumberingPlan?>(null) }
               var numberingOpen by remember { mutableStateOf(false) }
               val batchNumbers by remember { derivedStateOf { numbering?.let { p -> marked.withIndex().associate { (i, path) -> path to p.start + i } } ?: emptyMap() } }
+              fun confirmMulti() {
+                  if (PickRequest.active) pickManyFiles(marked.map { File(it) }) else numberingOpen = true
+              }
               val batchConflicts: List<String> = numbering?.let { plan ->
                   val listed = ListStats.entries?.map { it.file.name }?.toSet() ?: emptySet()
                   val markedNames = marked.map { File(it).name }.toSet()
@@ -2961,8 +2981,9 @@ jobs:
                                           },
                                           batchOn = numbering != null,
                                           batchReady = batchConflicts.isEmpty(),
-                                          multiSel = marked.size > 1,
-                                          onMultiConfirm = { numberingOpen = true },
+                                          multiSel = marked.size > 1 || (PickRequest.active && marked.isNotEmpty()),
+                                          onMultiConfirm = { confirmMulti() },
+                                          multiLabel = if (PickRequest.active) "Pick" else "Batch rename",
                                           onApply = {
                                               val plan = numbering
                                               if (plan != null && marked.isNotEmpty()) {
@@ -2992,7 +3013,7 @@ jobs:
                                           onShare = { shareTargets(marked.toList()) }
                                       )
                                   },
-                                  subtitle = if (tabs.getOrNull(activeIndex)?.dir != null) (numbering?.let { "Numbering: ${it.prefix}${it.start}, ${it.prefix}${it.start + 1} ..." } ?: (if (PickRequest.active) "Tap a file to pick it" else ListStats.text)) else {
+                                  subtitle = if (tabs.getOrNull(activeIndex)?.dir != null) (numbering?.let { "Numbering: ${it.prefix}${it.start}, ${it.prefix}${it.start + 1} ..." } ?: (if (PickRequest.active) (if (PickRequest.multiple) "Tap files to mark, then Check" else "Tap a file to pick it") else ListStats.text)) else {
                                       val homeCount = StorageRoots.get(context).size
                                       if (homeCount == 1) "1 storage" else "$homeCount storages"
                                   },
@@ -5560,6 +5581,7 @@ jobs:
               onApply: () -> Unit = {},
               batchReady: Boolean = true,
               multiSel: Boolean = false,
+              multiLabel: String = "Batch rename",
               onMultiConfirm: () -> Unit = {},
               onDetails: () -> Unit,
               onShare: () -> Unit
@@ -5657,7 +5679,7 @@ jobs:
                   if (batchOn) {
                       MarkIconButton(Icons.Filled.Check, "Apply numbers", Modifier.weight(1f), enabled = batchReady) { onApply() }
                   } else if (multiSel) {
-                      MarkIconButton(Icons.Filled.Check, "Batch rename", Modifier.weight(1f)) { onMultiConfirm() }
+                      MarkIconButton(Icons.Filled.Check, multiLabel, Modifier.weight(1f)) { onMultiConfirm() }
                   } else {
                       MarkIconButton(Icons.Filled.Edit, "Rename", Modifier.weight(1f), enabled = canRename) { onRename() }
                   }
@@ -5827,7 +5849,12 @@ jobs:
                                           // (inside an opened archive the highlight stays on the zip itself)
                           if (marked.isEmpty() && !ArchiveSupport.isInside(context, directory)) LastOpened.path = entry.file.absolutePath
                                           when {
-                                              PickRequest.active && !entry.isDir -> pickFileTap(context, entry.file)
+                                              PickRequest.active && PickRequest.multiple && !entry.isDir -> if (PickRequest.accepts(entry.file)) onToggleMark(entry.file) else Toast.makeText(context, "This file type can't be picked here", Toast.LENGTH_SHORT).show()
+                                              PickRequest.active && !PickRequest.multiple && !entry.isDir -> pickFileTap(context, entry.file)
+                                              PickRequest.active && entry.isDir -> {
+                                                  if (!ArchiveSupport.isInside(context, directory)) ScrollMemory.clearRestore()
+                                                  onNavigate(entry.file)
+                                              }
                                               // While items are marked, a tap toggles the mark (multi-select)
                                               marked.isNotEmpty() -> onToggleMark(entry.file)
                                               entry.isDir -> {
