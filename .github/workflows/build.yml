@@ -270,6 +270,7 @@ jobs:
           import androidx.compose.material.icons.filled.Sort
           import androidx.compose.material.icons.filled.BugReport
           import androidx.compose.material.icons.filled.Check
+          import androidx.compose.material.icons.filled.FormatListNumbered
           import androidx.compose.material.icons.filled.LockOpen
           import androidx.compose.material.icons.filled.Lock
           import androidx.compose.material.icons.filled.CropOriginal
@@ -644,6 +645,16 @@ jobs:
               var alpha by mutableStateOf(1f)
           }
           // "Edit zip" switch in the menu: off at every start; while it is off nothing inside a zip / cbz can be changed
+          // Batch rename: the text before the number and the first number. While it is on, marked items get
+          // start, start+1, start+2 ... in the order they were marked
+          class NumberingPlan(val prefix: String, val start: Int)
+
+          // "prefix + number + original extension" for a file or folder (folders keep no extension)
+          fun numberedName(prefix: String, number: Int, f: File): String {
+              val dot = f.name.lastIndexOf('.')
+              val ext = if (!f.isDirectory && dot > 0) f.name.substring(dot) else ""
+              return prefix + number.toString() + ext
+          }
           object ZipEditMode {
               var enabled by mutableStateOf(false)
           }
@@ -1292,7 +1303,103 @@ jobs:
                   for (t in touched) if (t.isNotEmpty()) File(dr, t).deleteRecursively()
               }
 
-              fun deleteVirtual(paths: List<String>, op: OpProgress): String {
+              // Every change inside a zip / cbz goes through guarded(): the file is copied first, the copy is deleted when the
+              // change worked, and copied back over the file when it failed or was cancelled
+              private fun isFailure(msg: String): Boolean =
+                  listOf("Edit failed", "Could not", "Cancelled", "Failed", "Not found").any { msg.startsWith(it) }
+
+              private fun guarded(path: String, op: OpProgress, block: () -> String): String {
+                  val s = locate(path)?.first ?: return block()
+                  val backup = File(s.file.parentFile, "." + s.file.name + ".greybak")
+                  try {
+                      op.detail = "Backing up ${s.file.name}..."
+                      s.file.copyTo(backup, overwrite = true)
+                  } catch (e: Exception) {
+                      return "Could not back up ${s.file.name}, nothing changed"
+                  }
+                  val msg = try { block() } catch (e: Exception) { "Edit failed: ${e.message ?: e.javaClass.simpleName}" }
+                  if (!isFailure(msg)) {
+                      backup.delete()
+                      return msg
+                  }
+                  return try {
+                      backup.copyTo(s.file, overwrite = true)
+                      backup.delete()
+                      destRootOf(s).deleteRecursively()
+                      refreshSession(s, emptyList())
+                      "$msg, original restored"
+                  } catch (e: Exception) {
+                      "$msg. Could not restore, backup kept as ${backup.name}"
+                  }
+              }
+
+              fun deleteVirtual(paths: List<String>, op: OpProgress): String = guarded(paths[0], op) { deleteInner(paths, op) }
+
+              fun renameVirtual(src: File, newName: String, op: OpProgress): String = guarded(src.absolutePath, op) { renameInner(src, newName, op) }
+
+              fun createIn(target: File, isDir: Boolean, op: OpProgress): String = guarded(target.absolutePath, op) { createInner(target, isDir, op) }
+
+              // Copy / move real files into a folder of a zip. Originals are removed only after the change worked, and only the
+              // ones that were added
+              fun addTo(destDir: File, items: List<File>, move: Boolean, op: OpProgress): String {
+                  val added = ArrayList<File>()
+                  val r = guarded(destDir.absolutePath, op) { addInner(destDir, items, move, op, added) }
+                  if (move && added.isNotEmpty() && !isFailure(r)) added.forEach { it.deleteRecursively() }
+                  return r
+              }
+
+              // Numbered batch rename of marked items inside one folder of a zip: one rewrite of the zip for all of them
+              fun renameManyVirtual(items: List<Pair<File, String>>, op: OpProgress): String {
+                  if (items.isEmpty()) return ""
+                  return guarded(items[0].first.absolutePath, op) { renameManyInner(items, op) }
+              }
+
+              private fun renameManyInner(items: List<Pair<File, String>>, op: OpProgress): String {
+                  try {
+                      val first = locate(items[0].first.absolutePath)?.first ?: return "Not inside an archive"
+                      if (first.kind != "zip") return "Only zip / cbz files can be edited"
+                      val pairs = ArrayList<Triple<String, String, String>>()
+                      for ((f, newName) in items) {
+                          val loc = locate(f.absolutePath) ?: return "Not inside an archive"
+                          if (loc.first.key != first.key) return "Items must be in the same archive"
+                          val rel = loc.second
+                          if (rel.isEmpty()) return "Can't rename the archive from inside"
+                          val name = newName.trim()
+                          if (name.isEmpty() || name.contains('/')) return "Bad name \"$newName\""
+                          val parent = ArchiveSession.parentOf(rel)
+                          val newRel = if (parent.isEmpty()) name else "$parent/$name"
+                          pairs.add(Triple(rel, newRel, name))
+                      }
+                      val targets = pairs.map { it.second }
+                      if (targets.toSet().size != targets.size) return "Two items would get the same name"
+                      val oldRels = pairs.map { it.first }.toSet()
+                      for (t in targets) {
+                          if (t !in oldRels && first.entries.any { it.path == t || it.path.startsWith("$t/") }) {
+                              return "\"${t.substringAfterLast('/')}\" already exists"
+                          }
+                      }
+                      val zip = zipFor(first)
+                      val map = LinkedHashMap<String, String>()
+                      for (h in zip.fileHeaders) {
+                          val n = cleanName(h.fileName)
+                          for ((old, newRel, _) in pairs) {
+                              if (n == old || n.startsWith("$old/")) {
+                                  val renamed = newRel + n.removePrefix(old)
+                                  map.putIfAbsent(h.fileName, if (h.isDirectory) "$renamed/" else renamed)
+                                  break
+                              }
+                          }
+                      }
+                      if (map.isEmpty()) return "Not found"
+                      op.detail = "Rewriting ${first.file.name}..."
+                      zip.renameFiles(map)
+                      refreshSession(first, oldRels.toList() + targets)
+                      return "Renamed ${pairs.size}"
+                  } catch (e: Exception) {
+                      return "Edit failed: ${e.message ?: e.javaClass.simpleName}"
+                  }
+              }
+              private fun deleteInner(paths: List<String>, op: OpProgress): String {
                   try {
                       val s = locate(paths[0])?.first ?: return "Not inside an archive"
                       if (s.kind != "zip") return "Only zip / cbz files can be edited"
@@ -1311,7 +1418,7 @@ jobs:
                   }
               }
 
-              fun renameVirtual(src: File, newName: String, op: OpProgress): String {
+              private fun renameInner(src: File, newName: String, op: OpProgress): String {
                   try {
                       val name = newName.trim()
                       if (name.isEmpty()) return "Name can't be empty"
@@ -1366,7 +1473,7 @@ jobs:
               }
 
               // Copy / move real files and folders into a folder of a zip (a name that exists gets "(1)" added)
-              fun addTo(destDir: File, items: List<File>, move: Boolean, op: OpProgress): String {
+              private fun addInner(destDir: File, items: List<File>, move: Boolean, op: OpProgress, added: MutableList<File>): String {
                   try {
                       val loc = locate(destDir.absolutePath) ?: return "Not inside an archive"
                       val s = loc.first
@@ -1389,7 +1496,7 @@ jobs:
                               taken.add(nm)
                               if (src.isDirectory) addTree(zip, s, src, prefix + nm, op)
                               else zip.addFile(src, editParams(s, prefix + nm, true))
-                              if (move) src.deleteRecursively()
+                              if (move) added.add(src)
                               ok++
                           } catch (e: OpCancelled) {
                               cancelled = true
@@ -1411,7 +1518,7 @@ jobs:
               }
 
               // New empty folder / file inside a zip (target = virtual path of the new item)
-              fun createIn(target: File, isDir: Boolean, op: OpProgress): String {
+              private fun createInner(target: File, isDir: Boolean, op: OpProgress): String {
                   try {
                       val loc = locate(target.absolutePath) ?: return "Not inside an archive"
                       val s = loc.first
@@ -1720,6 +1827,24 @@ jobs:
               }
 
               // Returns an error message, or null when renamed
+              fun batchRename(items: List<Pair<File, String>>): String? {
+                  val names = items.map { it.second }
+                  if (names.toSet().size != names.size) return "Two items would get the same name"
+                  val srcPaths = items.map { it.first.absolutePath }.toSet()
+                  for ((src, n) in items) {
+                      val t = File(src.parentFile, n)
+                      if (t.exists() && t.absolutePath !in srcPaths) return "\"$n\" already exists"
+                  }
+                  // step 1: park every item under a temporary name, step 2: give the final names (so a name can move onto another one)
+                  val temps = items.mapIndexed { i, _ -> File(items[i].first.parentFile, ".gbtmp_${System.nanoTime()}_$i") }
+                  for (i in items.indices) {
+                      if (!items[i].first.renameTo(temps[i])) return "Could not rename \"${items[i].first.name}\""
+                  }
+                  for (i in items.indices) {
+                      if (!temps[i].renameTo(File(items[i].first.parentFile, items[i].second))) return "Could not rename to \"${items[i].second}\""
+                  }
+                  return null
+              }
               fun rename(src: File, newName: String): String? {
                   val name = newName.trim()
                   if (name.isEmpty()) return "Name can't be empty"
@@ -2292,6 +2417,9 @@ jobs:
               var clipExtract by remember { mutableStateOf(false) }
               var extractJob by remember { mutableStateOf<ExtractJob?>(null) }
               var renameTarget by remember { mutableStateOf<File?>(null) }
+              var numbering by remember { mutableStateOf<NumberingPlan?>(null) }
+              var numberingOpen by remember { mutableStateOf(false) }
+              val batchNumbers by remember { derivedStateOf { numbering?.let { p -> marked.withIndex().associate { (i, path) -> path to p.start + i } } ?: emptyMap() } }
               var deleteTargets by remember { mutableStateOf<List<String>?>(null) }
               // The running long task (shows the progress popup), see OpProgress
               var op by remember { mutableStateOf<OpProgress?>(null) }
@@ -2769,11 +2897,37 @@ jobs:
                                                   renameTarget = f
                                               }
                                           },
+                                          batchOn = numbering != null,
+                                          onApply = {
+                                              val plan = numbering
+                                              if (plan != null && marked.isNotEmpty()) {
+                                                  val files = marked.map { File(it) }
+                                                  if (!editBlocked(files)) {
+                                                      val items = files.mapIndexed { i, f -> f to numberedName(plan.prefix, plan.start + i, f) }
+                                                      if (ArchiveSupport.isVirtualPath(files[0].absolutePath)) {
+                                                          runOp("Renaming", after = {
+                                                              marked.removeAll { !pathExists(it) }
+                                                              if (marked.isEmpty()) numbering = null
+                                                          }) { p -> ArchiveSupport.renameManyVirtual(items, p) }
+                                                      } else {
+                                                          val err = FileOps.batchRename(items)
+                                                          if (err != null) {
+                                                              Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                          } else {
+                                                              marked.clear()
+                                                              numbering = null
+                                                              afterFileOp()
+                                                              Toast.makeText(context, "Renamed ${items.size}", Toast.LENGTH_SHORT).show()
+                                                          }
+                                                      }
+                                                  }
+                                              }
+                                          },
                                           onDetails = { detailsTargets = marked.toList().map { File(it) } },
                                           onShare = { shareTargets(marked.toList()) }
                                       )
                                   },
-                                  subtitle = if (tabs.getOrNull(activeIndex)?.dir != null) ListStats.text else {
+                                  subtitle = if (tabs.getOrNull(activeIndex)?.dir != null) (numbering?.let { "Numbering: ${it.prefix}${it.start}, ${it.prefix}${it.start + 1} ..." } ?: ListStats.text) else {
                                       val homeCount = StorageRoots.get(context).size
                                       if (homeCount == 1) "1 storage" else "$homeCount storages"
                                   },
@@ -2841,6 +2995,17 @@ jobs:
                                       ) {
                                           if (ZipEditMode.enabled) ZipEditMode.enabled = false else zipEditWarn = true
                                           close()
+                                      }
+                                      if (numbering == null) {
+                                          MenuRow(text = "Batch rename", icon = Icons.Filled.FormatListNumbered) {
+                                              numberingOpen = true
+                                              close()
+                                          }
+                                      } else {
+                                          MenuRow(text = "Stop batch rename", icon = Icons.Filled.Close) {
+                                              numbering = null
+                                              close()
+                                          }
                                       }
                                       MenuRow(
                                           text = "Crop thumbnails: " + (if (ThumbPrefs.crop) "On" else "Off"),
@@ -2946,6 +3111,7 @@ jobs:
                                                       sortMode = sortMode,
                                                       refreshKey = refreshTrigger,
                                                       marked = markedSet,
+                                                      batchNumbers = batchNumbers,
                                                       onToggleMark = { f -> toggleMark(f) },
                                                       onLongPress = { f -> toggleMark(f) },
                                                       onNavigate = { d -> tab.dir = d },
@@ -3080,6 +3246,18 @@ jobs:
                                   }
                               },
                               onDismiss = { renameTarget = null }
+                          )
+                      }
+
+                      if (numberingOpen) {
+                          NumberingDialog(
+                              initial = numbering,
+                              onStart = { plan ->
+                                  numbering = plan
+                                  numberingOpen = false
+                                  Toast.makeText(context, "Mark the files in order, then tap the check", Toast.LENGTH_SHORT).show()
+                              },
+                              onDismiss = { numberingOpen = false }
                           )
                       }
 
@@ -3991,6 +4169,8 @@ jobs:
 
               var marked: Set<String> = emptySet()
                   set(v) { if (field !== v) { field = v; invalidate() } }
+                  var batchNumbers: Map<String, Int> = emptyMap()
+                      set(v) { if (field != v) { field = v; invalidate() } }
               var lastOpened: String? = null
                   set(v) { if (field != v) { field = v; invalidate() } }
               var refreshing: Boolean = false
@@ -4410,6 +4590,23 @@ jobs:
                       }
                       if (f and F_VIDEO != 0) drawVideoBadge(c, tx, ty, box)
                       if (f and F_CBZ != 0) drawTextBadge(c, tx, ty, box, "CBZ")
+
+                      // batch numbering: the number of a marked item, shown in a white tag at the top left of its thumbnail
+                      val batchNo = batchNumbers[path]
+                      if (batchNo != null) {
+                          val label = batchNo.toString()
+                          numberPaint.textSize = dp(11f) * sc
+                          val bh = dp(20f) * sc
+                          val bw = Math.max(bh, numberPaint.measureText(label) + dp(8f) * sc)
+                          val bx = tx - dp(3f) * sc
+                          val by = ty - dp(3f) * sc
+                          fill.style = android.graphics.Paint.Style.FILL
+                          fill.color = 0xFFFFFFFF.toInt()
+                          rect.set(bx, by, bx + bw, by + bh)
+                          c.drawRoundRect(rect, bh / 2f, bh / 2f, fill)
+                          val m = numberPaint.fontMetrics
+                          c.drawText(label, bx + bw / 2f, by + bh / 2f - (m.ascent + m.descent) / 2f, numberPaint)
+                      }
                   }
 
                   // ----- texts -----
@@ -4552,6 +4749,11 @@ jobs:
 
               // small badges at the bottom right of a thumbnail (same place as the folder preview badge); scaled with the row
               private val badgePath = GPath()
+              private val numberPaint = GPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                  color = 0xFF000000.toInt()
+                  typeface = android.graphics.Typeface.DEFAULT_BOLD
+                  textAlign = android.graphics.Paint.Align.CENTER
+              }
               private val badgeTextPaint = GPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                   color = 0xFFFFFFFF.toInt()
                   typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -5266,6 +5468,8 @@ jobs:
               onCopy: () -> Unit,
               onCut: () -> Unit,
               onRename: () -> Unit,
+              batchOn: Boolean = false,
+              onApply: () -> Unit = {},
               onDetails: () -> Unit,
               onShare: () -> Unit
           ) {
@@ -5358,7 +5562,11 @@ jobs:
                   MarkIconButton(Icons.Filled.Delete, "Delete", Modifier.weight(1f)) { onDelete() }
                   MarkIconButton(Icons.Filled.ContentCopy, "Copy", Modifier.weight(1f)) { onCopy() }
                   MarkIconButton(Icons.Filled.ContentCut, "Cut", Modifier.weight(1f)) { onCut() }
-                  MarkIconButton(Icons.Filled.Edit, "Rename", Modifier.weight(1f), enabled = canRename) { onRename() }
+                  if (batchOn) {
+                      MarkIconButton(Icons.Filled.Check, "Apply numbers", Modifier.weight(1f)) { onApply() }
+                  } else {
+                      MarkIconButton(Icons.Filled.Edit, "Rename", Modifier.weight(1f), enabled = canRename) { onRename() }
+                  }
                   MarkIconButton(Icons.Filled.Info, "Details", Modifier.weight(1f)) { onDetails() }
                   MarkIconButton(Icons.Filled.Share, "Share", Modifier.weight(1f)) { onShare() }
               }
@@ -5450,6 +5658,7 @@ jobs:
               sortMode: SortMode,
               refreshKey: Int,
               marked: Set<String>,
+              batchNumbers: Map<String, Int> = emptyMap(),
               onToggleMark: (File) -> Unit,
               onLongPress: (File) -> Unit,
               onNavigate: (File) -> Unit,
@@ -5579,6 +5788,7 @@ jobs:
                                       }
                                       v.onSavePosition = { i, o -> ScrollMemory.save(dirPath, i, o) }
                                       v.marked = marked
+                                      v.batchNumbers = batchNumbers
                                       v.lastOpened = lastOpenedPath
                                       v.refreshing = refreshing
                                       v.setEntries(sorted, inArchiveDir, restorePos)
@@ -5971,6 +6181,75 @@ jobs:
               }
           }
 
+          // Batch rename setup: text before the number and the start number (0 to 999)
+          @Composable
+          fun NumberingDialog(initial: NumberingPlan?, onStart: (NumberingPlan) -> Unit, onDismiss: () -> Unit) {
+              val context = LocalContext.current
+              var prefix by remember { mutableStateOf(initial?.prefix ?: "") }
+              var startText by remember { mutableStateOf((initial?.start ?: 1).toString()) }
+              Dialog(onDismissRequest = onDismiss) {
+                  Column(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .clip(RoundedCornerShape(14.dp))
+                          .background(Color(0xFF2A2A2A))
+                          .padding(16.dp)
+                  ) {
+                      Text("Batch rename", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                      Spacer(Modifier.height(14.dp))
+                      Text("Text before the number", color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp)
+                      Spacer(Modifier.height(4.dp))
+                      BasicTextField(
+                          value = prefix,
+                          onValueChange = { prefix = it.replace("\n", "") },
+                          singleLine = true,
+                          textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                          cursorBrush = SolidColor(Color.White),
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .clip(RoundedCornerShape(8.dp))
+                              .background(Color.White.copy(alpha = 0.10f))
+                              .padding(horizontal = 12.dp, vertical = 11.dp)
+                      )
+                      Spacer(Modifier.height(12.dp))
+                      Text("Start number (0 to 999)", color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp)
+                      Spacer(Modifier.height(4.dp))
+                      BasicTextField(
+                          value = startText,
+                          onValueChange = { v -> if (v.length <= 3 && v.all { it.isDigit() }) startText = v },
+                          singleLine = true,
+                          textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                          cursorBrush = SolidColor(Color.White),
+                          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .clip(RoundedCornerShape(8.dp))
+                              .background(Color.White.copy(alpha = 0.10f))
+                              .padding(horizontal = 12.dp, vertical = 11.dp)
+                      )
+                      Spacer(Modifier.height(12.dp))
+                      val s0 = startText.toIntOrNull() ?: 0
+                      Text(
+                          "e.g. ${prefix}$s0, ${prefix}${s0 + 1}, ${prefix}${s0 + 2} ...",
+                          color = Color.White.copy(alpha = 0.6f),
+                          fontSize = 12.sp
+                      )
+                      Spacer(Modifier.height(16.dp))
+                      Row {
+                          DialogButton(text = "Cancel", modifier = Modifier.weight(1f)) { onDismiss() }
+                          Spacer(Modifier.width(8.dp))
+                          DialogButton(text = "Start", modifier = Modifier.weight(1f), primary = true) {
+                              val n = startText.toIntOrNull()
+                              when {
+                                  prefix.contains('/') -> Toast.makeText(context, "Name can't contain /", Toast.LENGTH_SHORT).show()
+                                  n == null || n > 999 -> Toast.makeText(context, "Start must be 0 to 999", Toast.LENGTH_SHORT).show()
+                                  else -> onStart(NumberingPlan(prefix, n ?: 0))
+                              }
+                          }
+                      }
+                  }
+              }
+          }
           // Edit the modified date: separate fields D M Y H Min Sec (24 hour clock)
           @Composable
           fun EditDateDialog(initial: Long, onDismiss: () -> Unit, onSave: (Long) -> Unit) {
