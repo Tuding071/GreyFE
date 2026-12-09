@@ -2967,14 +2967,32 @@ jobs:
                                               val t = marked.toList()
                                               val files = t.map { File(it) }
                                               marked.clear()
-                                              // Items inside a zip are extracted into the cache first, so they can be pasted outside
-                                              extractThen(files) {
-                                                  clipPaths = ArchiveSupport.realPaths(files)
-                                                  clipMove = false
-                                                  clipExtract = false
-                                                  Toast.makeText(context, "${FileOps.items(t.size)} ready to paste", Toast.LENGTH_SHORT).show()
+                                              // Copies go to their own clipboard folder (outside the archive cache), so they stay
+                                              // valid after you leave the zip. Items inside a zip are extracted on the way.
+                                              val clip = File(context.cacheDir, "clipboard")
+                                              var copied = false
+                                              runOp(
+                                                  title = "Copying",
+                                                  after = {
+                                                      // Cancelled or failed: throw away what was copied so far
+                                                      if (!copied) clip.deleteRecursively()
+                                                      if (copied) {
+                                                          clipPaths = clip.listFiles()?.map { it.absolutePath } ?: emptyList()
+                                                          clipMove = false
+                                                          clipExtract = false
+                                                          Toast.makeText(context, "${FileOps.items(t.size)} ready to paste", Toast.LENGTH_SHORT).show()
+                                                      }
+                                                  }
+                                              ) { p ->
+                                                  clip.deleteRecursively()
+                                                  clip.mkdirs()
+                                                  val err = ArchiveSupport.materialize(files, p)
+                                                  if (err != null) return@runOp err
+                                                  val res = FileOps.paste(ArchiveSupport.realPaths(files), clip, false, p)
+                                                  copied = !res.startsWith("Cancelled") && !res.contains("failed")
+                                                  if (copied) "" else res
                                               }
-                                          },
+                                          }
                                           onCut = {
                                               val t = marked.toList()
                                               if (!readOnlyBlocked(t.map { File(it) })) {
