@@ -559,6 +559,19 @@ jobs:
                   Incoming.request = IncomingRequest(kind, uri)
               }
 
+              override fun onDestroy() {
+                  // Only when the app really closes (not on rotation): drop the extracted archives and the clipboard copies
+                  if (isFinishing) {
+                      try {
+                          ArchiveSupport.root(this).deleteRecursively()
+                          File(cacheDir, "clipboard").deleteRecursively()
+                      } catch (e: Exception) {
+                          AppLog.w("cache cleanup failed: ${e.message}")
+                      }
+                  }
+                  super.onDestroy()
+              }
+
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   if (savedInstanceState == null) handleIncoming(intent)
@@ -1685,6 +1698,8 @@ jobs:
                               op.detail = e.path.substringAfterLast('/')
                               zip.getInputStream(h).use { input ->
                                   copyOut({ b -> input.read(b) }, File(destRoot, e.path), e.modified, op, counter, total)
+                                  // A file that came out empty (nested or encrypted zips) is an error, not a silent 0-byte file
+                                  if (h.uncompressedSize > 0L && File(destRoot, e.path).length() == 0L) throw java.io.IOException("empty copy of ${e.path}")
                               }
                           }
                       }
@@ -2807,11 +2822,7 @@ jobs:
                   runOp("Zipping") { p -> ZipOps.zip(items, dest, password.ifEmpty { null }, p) }
               }
 
-              // Free the extracted copy as soon as no tab is inside the archive any more
-              val tabPaths = tabs.map { it.dir?.absolutePath ?: "" }
-              LaunchedEffect(tabPaths, op == null) {
-                  if (op == null) withContext(Dispatchers.IO) { ArchiveSupport.cleanup(context, tabPaths) }
-              }
+              // Extracted copies of archives are kept while the app is open; they are removed when the app closes (see MainActivity.onDestroy)
 
               fun newTab(dir: File?) {
                   tabs.add(TabState(nextTabId, dir))
@@ -8385,6 +8396,10 @@ jobs:
           fun installApk(context: Context, file: File) {
               val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
               AppLog.d("install: ${file.absolutePath} (${file.length()} bytes), allowed=$canInstall")
+              if (file.length() == 0L) {
+                  Toast.makeText(context, "This file is empty, it can't be installed", Toast.LENGTH_LONG).show()
+                  return
+              }
               if (!canInstall) {
                   Toast.makeText(context, "Allow this app to install apps, then open the apk again", Toast.LENGTH_LONG).show()
                   try {
