@@ -2992,7 +2992,7 @@ jobs:
                                                   copied = !res.startsWith("Cancelled") && !res.contains("failed")
                                                   if (copied) "" else res
                                               }
-                                          }
+                                          },
                                           onCut = {
                                               val t = marked.toList()
                                               if (!readOnlyBlocked(t.map { File(it) })) {
