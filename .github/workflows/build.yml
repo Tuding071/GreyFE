@@ -1625,6 +1625,12 @@ jobs:
                   return false
               }
 
+              // Where the cached copy of these archive items sits on disk (after materialize); real files stay as they are
+              fun realPaths(files: List<File>): List<String> = files.map { f ->
+                  val loc = locate(f.absolutePath) ?: return@map f.absolutePath
+                  File(destRootOf(loc.first), loc.second).absolutePath
+              }
+
               // Extracts the given virtual files / folders (with everything inside) into the cache. Returns an error text or null.
               fun materialize(files: List<File>, op: OpProgress): String? {
                   try {
@@ -2959,11 +2965,15 @@ jobs:
                                           },
                                           onCopy = {
                                               val t = marked.toList()
-                                              clipPaths = t
-                                              clipMove = false
-                                              clipExtract = false
+                                              val files = t.map { File(it) }
                                               marked.clear()
-                                              Toast.makeText(context, "${FileOps.items(t.size)} ready to paste", Toast.LENGTH_SHORT).show()
+                                              // Items inside a zip are extracted into the cache first, so they can be pasted outside
+                                              extractThen(files) {
+                                                  clipPaths = ArchiveSupport.realPaths(files)
+                                                  clipMove = false
+                                                  clipExtract = false
+                                                  Toast.makeText(context, "${FileOps.items(t.size)} ready to paste", Toast.LENGTH_SHORT).show()
+                                              }
                                           },
                                           onCut = {
                                               val t = marked.toList()
