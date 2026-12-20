@@ -269,7 +269,6 @@ jobs:
           import org.json.JSONObject
           import android.content.SharedPreferences
           import org.json.JSONArray
-          import androidx.compose.ui.text.input.PasswordVisualTransformation
           import androidx.compose.material.icons.filled.Add
           import androidx.compose.material.icons.filled.Edit
           import androidx.compose.material.icons.filled.ContentCopy
