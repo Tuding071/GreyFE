@@ -258,6 +258,16 @@ jobs:
           import androidx.compose.foundation.shape.CircleShape
           import androidx.compose.foundation.shape.RoundedCornerShape
           import androidx.compose.material.icons.Icons
+          import javax.crypto.Cipher
+          import javax.crypto.KeyGenerator
+          import javax.crypto.SecretKey
+          import javax.crypto.spec.GCMParameterSpec
+          import java.security.KeyStore
+          import android.security.keystore.KeyGenParameterSpec
+          import android.security.keystore.KeyProperties
+          import android.util.Base64
+          import org.json.JSONObject
+          import android.content.SharedPreferences
           import androidx.compose.material.icons.filled.Add
           import androidx.compose.material.icons.filled.Edit
           import androidx.compose.material.icons.filled.ContentCopy
@@ -533,6 +543,144 @@ jobs:
               else Toast.makeText(context, "This file type can't be picked here", Toast.LENGTH_SHORT).show()
           }
 
+          // ---------- Password manager: passwords of protected archives, encrypted with the Android Keystore ----------
+          object PasswordVault {
+              private const val KEY_ALIAS = "greyfe_vault_key"
+              private var prefs: SharedPreferences? = null
+              private val saved = HashMap<String, String>()
+              // Archives known to be protected (drives the lock icon)
+              var locked by mutableStateOf(setOf<String>())
+                  private set
+
+              fun init(context: Context) {
+                  if (prefs != null) return
+                  prefs = context.applicationContext.getSharedPreferences("greyfe_vault", Context.MODE_PRIVATE)
+                  locked = prefs?.getStringSet("locked", null)?.toSet() ?: emptySet()
+                  try { load() } catch (e: Exception) { AppLog.w("vault load failed: ${e.message}") }
+              }
+
+              private fun secretKey(): SecretKey {
+                  val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                  (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+                  val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+                  gen.init(
+                      KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                          .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                          .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                          .setKeySize(256)
+                          .build()
+                  )
+                  return gen.generateKey()
+              }
+
+              private fun load() {
+                  val blob = prefs?.getString("data", null) ?: return
+                  val all = Base64.decode(blob, Base64.NO_WRAP)
+                  val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                  cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, all.copyOfRange(0, 12)))
+                  val json = JSONObject(String(cipher.doFinal(all.copyOfRange(12, all.size)), Charsets.UTF_8))
+                  saved.clear()
+                  json.keys().forEach { k -> saved[k] = json.getString(k) }
+              }
+
+              private fun persist() {
+                  try {
+                      val json = JSONObject()
+                      saved.forEach { (k, v) -> json.put(k, v) }
+                      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                      cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+                      val body = cipher.doFinal(json.toString().toByteArray(Charsets.UTF_8))
+                      prefs?.edit()?.putString("data", Base64.encodeToString(cipher.iv + body, Base64.NO_WRAP))?.apply()
+                  } catch (e: Exception) {
+                      AppLog.w("vault save failed: ${e.message}")
+                  }
+              }
+
+              fun get(path: String): String? = saved[path]
+              fun savedPaths(): List<String> = saved.keys.sorted()
+
+              fun markLocked(path: String) {
+                  if (path in locked) return
+                  locked = locked + path
+                  prefs?.edit()?.putStringSet("locked", HashSet(locked))?.apply()
+              }
+
+              fun put(path: String, password: String) {
+                  saved[path] = password
+                  markLocked(path)
+                  persist()
+              }
+
+              fun remove(path: String) {
+                  saved.remove(path)
+                  persist()
+              }
+          }
+
+          @Composable
+          fun PasswordManagerDialog(onDismiss: () -> Unit) {
+              var version by remember { mutableStateOf(0) }
+              val rows = remember(version, PasswordVault.locked) { (PasswordVault.locked + PasswordVault.savedPaths()).toSortedSet().toList() }
+              Dialog(onDismissRequest = onDismiss) {
+                  Column(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .clip(RoundedCornerShape(14.dp))
+                          .background(Color(0xFF2A2A2A))
+                          .padding(16.dp)
+                  ) {
+                      Text("Password manager", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                      Spacer(Modifier.height(6.dp))
+                      Text(
+                          "Saved only on this phone, encrypted with the Android Keystore. Protected archives open with their saved password.",
+                          color = Color.White.copy(alpha = 0.5f),
+                          fontSize = 11.sp
+                      )
+                      Spacer(Modifier.height(12.dp))
+                      if (rows.isEmpty()) {
+                          Text("No protected archives yet", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
+                      }
+                      rows.forEach { path ->
+                          val hasPw = PasswordVault.get(path) != null
+                          Row(
+                              modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                              verticalAlignment = Alignment.CenterVertically
+                          ) {
+                              Column(modifier = Modifier.weight(1f)) {
+                                  Text(File(path).name, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                  Text(
+                                      if (hasPw) "Password saved" else "Protected, no password saved",
+                                      color = Color.White.copy(alpha = 0.5f),
+                                      fontSize = 11.sp
+                                  )
+                              }
+                              if (hasPw) {
+                                  Text(
+                                      "Forget",
+                                      color = Color(0xFFFF8A80),
+                                      fontSize = 13.sp,
+                                      modifier = Modifier
+                                          .clip(RoundedCornerShape(6.dp))
+                                          .clickable { PasswordVault.remove(path); version++ }
+                                          .padding(8.dp)
+                                  )
+                              }
+                          }
+                      }
+                      Spacer(Modifier.height(8.dp))
+                      Text(
+                          "Close",
+                          color = Color.White,
+                          fontSize = 14.sp,
+                          modifier = Modifier
+                              .align(Alignment.End)
+                              .clip(RoundedCornerShape(6.dp))
+                              .clickable { onDismiss() }
+                              .padding(8.dp)
+                      )
+                  }
+              }
+          }
           class MainActivity : ComponentActivity() {
               override fun onNewIntent(intent: Intent) {
                   super.onNewIntent(intent)
@@ -574,6 +722,7 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  PasswordVault.init(this)
                   if (savedInstanceState == null) handleIncoming(intent)
                   enableEdgeToEdge(
                       statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -2512,6 +2661,7 @@ jobs:
               var renameTarget by remember { mutableStateOf<File?>(null) }
               var numbering by remember { mutableStateOf<NumberingPlan?>(null) }
               var numberingOpen by remember { mutableStateOf(false) }
+              var passwordManagerOpen by remember { mutableStateOf(false) }
               val batchNumbers by remember { derivedStateOf { numbering?.let { p -> marked.withIndex().associate { (i, path) -> path to p.start + i } } ?: emptyMap() } }
               fun confirmMulti() {
                   if (PickRequest.active) pickManyFiles(marked.map { File(it) }) else numberingOpen = true
@@ -2704,17 +2854,23 @@ jobs:
                   runOp(if (move) "Moving" else "Copying") { p -> FileOps.paste(paths, dest, move, p) }
               }
 
-              fun openArchive(file: File, password: String?) {
+              fun openArchive(file: File, password: String?, usedSaved: Boolean = false) {
                   val tab = tabs.getOrNull(activeIndex)
                   var result: ExtractResult? = null
                   runOp(
-                      title = "Opening ${file.name}",
+                      title = if (usedSaved) "Unlocking ${file.name} with saved password" else "Opening ${file.name}",
                       after = {
                           val r = result
                           if (r?.dest != null) {
                               tab?.dir = r.dest
+                              if (password != null) PasswordVault.put(file.absolutePath, password)
                           } else if (r?.wrongPassword == true) {
-                              archiveWrongPassword = password != null
+                              if (usedSaved) {
+                                  PasswordVault.remove(file.absolutePath)
+                                  Toast.makeText(context, "The saved password no longer works", Toast.LENGTH_SHORT).show()
+                              }
+                              PasswordVault.markLocked(file.absolutePath)
+                              archiveWrongPassword = password != null && !usedSaved
                               archivePrompt = file
                           }
                       }
@@ -2725,9 +2881,10 @@ jobs:
                   }
               }
 
-              // Archives open like folders (only the file list is read). Password questions come back here.
+              // Archives open like folders (only the file list is read). A saved password is used first; otherwise they ask.
               fun startArchive(file: File) {
-                  openArchive(file, null)
+                  val saved = PasswordVault.get(file.absolutePath)
+                  openArchive(file, saved, usedSaved = saved != null)
               }
 
               // A file opened from another app ("Open with" -> GreyIV / Archive Viewer / Document Viewer)
@@ -3124,6 +3281,10 @@ jobs:
                                           if (ZipEditMode.enabled) ZipEditMode.enabled = false else zipEditWarn = true
                                           close()
                                       }
+                                      MenuRow(text = "Password manager", icon = Icons.Filled.Lock) {
+                                          passwordManagerOpen = true
+                                          close()
+                                      }
                                       if (numbering == null) {
                                           MenuRow(text = "Batch rename", icon = Icons.Filled.FormatListNumbered) {
                                               numberingOpen = true
@@ -3240,6 +3401,7 @@ jobs:
                                                       refreshKey = refreshTrigger,
                                                       marked = markedSet,
                                                       batchNumbers = batchNumbers,
+                                                      lockedPaths = PasswordVault.locked,
                                                       onToggleMark = { f -> toggleMark(f) },
                                                       onLongPress = { f -> toggleMark(f) },
                                                       onNavigate = { d -> tab.dir = d },
@@ -3399,6 +3561,9 @@ jobs:
                           )
                       }
 
+                      if (passwordManagerOpen) {
+                          PasswordManagerDialog(onDismiss = { passwordManagerOpen = false })
+                      }
                       if (numberingOpen) {
                           NumberingDialog(
                               initial = numbering,
@@ -4322,6 +4487,8 @@ jobs:
                   set(v) { if (field !== v) { field = v; invalidate() } }
                   var batchNumbers: Map<String, Int> = emptyMap()
                       set(v) { if (field != v) { field = v; invalidate() } }
+              var lockedPaths: Set<String> = emptySet()
+                  set(v) { if (field != v) { field = v; invalidate() } }
               var lastOpened: String? = null
                   set(v) { if (field != v) { field = v; invalidate() } }
               var refreshing: Boolean = false
@@ -4741,6 +4908,7 @@ jobs:
                       }
                       if (f and F_VIDEO != 0) drawVideoBadge(c, tx, ty, box)
                       if (f and F_CBZ != 0) drawTextBadge(c, tx, ty, box, "CBZ")
+                      if (lockedPaths.contains(path)) drawLockBadge(c, tx, ty, box)
 
                       // batch numbering: the number of a marked item, shown in a white tag at the top left of its thumbnail
                       val batchNo = batchNumbers[path]
@@ -4944,6 +5112,25 @@ jobs:
                   badgeTextPaint.textSize = dp(8.5f) * k
                   val m = badgeTextPaint.fontMetrics
                   c.drawText(text, bx + bw / 2f, by + bh / 2f - (m.ascent + m.descent) / 2f, badgeTextPaint)
+              }
+              // lock badge at the top right of a thumbnail: an archive that is known to be protected
+              private fun drawLockBadge(c: GCanvas, tx: Float, ty: Float, box: Float) {
+                  val k = box / dp(42f)
+                  val bw = dp(15f) * k
+                  val bx = tx + box - bw - dp(2f) * k
+                  val by = ty + dp(2f) * k
+                  fill.style = android.graphics.Paint.Style.FILL
+                  fill.color = 0xCC000000.toInt()
+                  rect.set(bx, by, bx + bw, by + bw)
+                  c.drawRoundRect(rect, dp(4f) * k, dp(4f) * k, fill)
+                  fill.color = 0xFFFFFFFF.toInt()
+                  rect.set(bx + bw * 0.25f, by + bw * 0.5f, bx + bw * 0.75f, by + bw * 0.85f)
+                  c.drawRoundRect(rect, dp(1f) * k, dp(1f) * k, fill)
+                  fill.style = android.graphics.Paint.Style.STROKE
+                  fill.strokeWidth = dp(1.6f) * k
+                  rect.set(bx + bw * 0.34f, by + bw * 0.2f, bx + bw * 0.66f, by + bw * 0.7f)
+                  c.drawArc(rect, 180f, 180f, false, fill)
+                  fill.style = android.graphics.Paint.Style.FILL
               }
               // thumb size / position of the scroll bar (null when everything fits on screen)
               private fun thumbHeight(): Float = Math.max(dp(40f), height.toFloat() * height / (height + maxOffset))
@@ -5818,6 +6005,7 @@ jobs:
               refreshKey: Int,
               marked: Set<String>,
               batchNumbers: Map<String, Int> = emptyMap(),
+              lockedPaths: Set<String> = emptySet(),
               onToggleMark: (File) -> Unit,
               onLongPress: (File) -> Unit,
               onNavigate: (File) -> Unit,
@@ -5954,6 +6142,7 @@ jobs:
                                       v.onSavePosition = { i, o -> ScrollMemory.save(dirPath, i, o) }
                                       v.marked = marked
                                       v.batchNumbers = batchNumbers
+                                      v.lockedPaths = lockedPaths
                                       v.lastOpened = lastOpenedPath
                                       v.refreshing = refreshing
                                       v.setEntries(sorted, inArchiveDir, restorePos)
