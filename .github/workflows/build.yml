@@ -268,6 +268,8 @@ jobs:
           import android.util.Base64
           import org.json.JSONObject
           import android.content.SharedPreferences
+          import org.json.JSONArray
+          import androidx.compose.ui.text.input.PasswordVisualTransformation
           import androidx.compose.material.icons.filled.Add
           import androidx.compose.material.icons.filled.Edit
           import androidx.compose.material.icons.filled.ContentCopy
@@ -543,12 +545,12 @@ jobs:
               else Toast.makeText(context, "This file type can't be picked here", Toast.LENGTH_SHORT).show()
           }
 
-          // ---------- Password manager: passwords of protected archives, encrypted with the Android Keystore ----------
+          // ---------- Password manager: saved passwords, encrypted with the Android Keystore ----------
           object PasswordVault {
               private const val KEY_ALIAS = "greyfe_vault_key"
               private var prefs: SharedPreferences? = null
-              private val saved = HashMap<String, String>()
-              // Archives known to be protected (drives the lock icon)
+              private val passwords = ArrayList<String>()
+              // Archives that needed a password once (drives the lock icon for every archive type)
               var locked by mutableStateOf(setOf<String>())
                   private set
 
@@ -578,49 +580,74 @@ jobs:
                   val all = Base64.decode(blob, Base64.NO_WRAP)
                   val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                   cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, all.copyOfRange(0, 12)))
-                  val json = JSONObject(String(cipher.doFinal(all.copyOfRange(12, all.size)), Charsets.UTF_8))
-                  saved.clear()
-                  json.keys().forEach { k -> saved[k] = json.getString(k) }
+                  val arr = JSONArray(String(cipher.doFinal(all.copyOfRange(12, all.size)), Charsets.UTF_8))
+                  passwords.clear()
+                  for (i in 0 until arr.length()) passwords.add(arr.getString(i))
               }
 
               private fun persist() {
                   try {
-                      val json = JSONObject()
-                      saved.forEach { (k, v) -> json.put(k, v) }
                       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                       cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-                      val body = cipher.doFinal(json.toString().toByteArray(Charsets.UTF_8))
+                      val body = cipher.doFinal(JSONArray(passwords).toString().toByteArray(Charsets.UTF_8))
                       prefs?.edit()?.putString("data", Base64.encodeToString(cipher.iv + body, Base64.NO_WRAP))?.apply()
                   } catch (e: Exception) {
                       AppLog.w("vault save failed: ${e.message}")
                   }
               }
 
-              fun get(path: String): String? = saved[path]
-              fun savedPaths(): List<String> = saved.keys.sorted()
+              fun all(): List<String> = passwords.toList()
+
+              fun add(password: String) {
+                  if (password.isBlank() || password in passwords) return
+                  passwords.add(password)
+                  persist()
+              }
+
+              fun remove(password: String) {
+                  passwords.remove(password)
+                  persist()
+              }
 
               fun markLocked(path: String) {
                   if (path in locked) return
                   locked = locked + path
                   prefs?.edit()?.putStringSet("locked", HashSet(locked))?.apply()
               }
+          }
 
-              fun put(path: String, password: String) {
-                  saved[path] = password
-                  markLocked(path)
-                  persist()
-              }
+          // Reads the zip headers once per file version to know if an archive is encrypted (no password needed)
+          object EncryptedCache {
+              private val known = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+              private val busy = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+              private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
 
-              fun remove(path: String) {
-                  saved.remove(path)
-                  persist()
+              private fun key(f: File) = f.absolutePath + "|" + f.lastModified() + "|" + f.length()
+
+              fun peek(f: File): Boolean? = known[key(f)]
+
+              fun request(f: File, onReady: () -> Unit) {
+                  val k = key(f)
+                  if (known.containsKey(k) || !busy.add(k)) return
+                  worker.execute {
+                      val enc = try {
+                          val z = net.lingala.zip4j.ZipFile(f)
+                          z.isValidZipFile && z.isEncrypted
+                      } catch (e: Exception) {
+                          false
+                      }
+                      known[k] = enc
+                      busy.remove(k)
+                      onReady()
+                  }
               }
           }
 
           @Composable
           fun PasswordManagerDialog(onDismiss: () -> Unit) {
               var version by remember { mutableStateOf(0) }
-              val rows = remember(version, PasswordVault.locked) { (PasswordVault.locked + PasswordVault.savedPaths()).toSortedSet().toList() }
+              var newPassword by remember { mutableStateOf("") }
+              val list = remember(version) { PasswordVault.all() }
               Dialog(onDismissRequest = onDismiss) {
                   Column(
                       modifier = Modifier
@@ -632,45 +659,70 @@ jobs:
                       Text("Password manager", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                       Spacer(Modifier.height(6.dp))
                       Text(
-                          "Saved only on this phone, encrypted with the Android Keystore. Protected archives open with their saved password.",
+                          "Saved only on this phone, encrypted with the Android Keystore. A protected archive opens with the first saved password that matches.",
                           color = Color.White.copy(alpha = 0.5f),
                           fontSize = 11.sp
                       )
                       Spacer(Modifier.height(12.dp))
-                      if (rows.isEmpty()) {
-                          Text("No protected archives yet", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
+                      if (list.isEmpty()) {
+                          Text("No passwords saved yet", color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
                       }
-                      rows.forEach { path ->
-                          val hasPw = PasswordVault.get(path) != null
+                      list.forEachIndexed { i, pw ->
                           Row(
-                              modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                              modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                               verticalAlignment = Alignment.CenterVertically
                           ) {
-                              Column(modifier = Modifier.weight(1f)) {
-                                  Text(File(path).name, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                  Text(
-                                      if (hasPw) "Password saved" else "Protected, no password saved",
-                                      color = Color.White.copy(alpha = 0.5f),
-                                      fontSize = 11.sp
-                                  )
-                              }
-                              if (hasPw) {
-                                  Text(
-                                      "Forget",
-                                      color = Color(0xFFFF8A80),
-                                      fontSize = 13.sp,
-                                      modifier = Modifier
-                                          .clip(RoundedCornerShape(6.dp))
-                                          .clickable { PasswordVault.remove(path); version++ }
-                                          .padding(8.dp)
-                                  )
-                              }
+                              Text(
+                                  "Password ${i + 1}   " + "*".repeat(pw.length.coerceAtMost(12)),
+                                  color = Color.White,
+                                  fontSize = 14.sp,
+                                  modifier = Modifier.weight(1f)
+                              )
+                              Text(
+                                  "Delete",
+                                  color = Color(0xFFFF8A80),
+                                  fontSize = 13.sp,
+                                  modifier = Modifier
+                                      .clip(RoundedCornerShape(6.dp))
+                                      .clickable { PasswordVault.remove(pw); version++ }
+                                      .padding(8.dp)
+                              )
                           }
                       }
+                      Spacer(Modifier.height(12.dp))
+                      BasicTextField(
+                          value = newPassword,
+                          onValueChange = { newPassword = it.replace("\n", "") },
+                          singleLine = true,
+                          visualTransformation = PasswordVisualTransformation(),
+                          textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                          cursorBrush = SolidColor(Color.White),
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .clip(RoundedCornerShape(8.dp))
+                              .background(Color.White.copy(alpha = 0.10f))
+                              .padding(horizontal = 12.dp, vertical = 11.dp)
+                      )
                       Spacer(Modifier.height(8.dp))
                       Text(
-                          "Close",
+                          "Add password",
                           color = Color.White,
+                          fontSize = 14.sp,
+                          modifier = Modifier
+                              .align(Alignment.End)
+                              .clip(RoundedCornerShape(6.dp))
+                              .clickable {
+                                  if (newPassword.isNotBlank()) {
+                                      PasswordVault.add(newPassword)
+                                      newPassword = ""
+                                      version++
+                                  }
+                              }
+                              .padding(8.dp)
+                      )
+                      Text(
+                          "Close",
+                          color = Color.White.copy(alpha = 0.7f),
                           fontSize = 14.sp,
                           modifier = Modifier
                               .align(Alignment.End)
@@ -2854,37 +2906,51 @@ jobs:
                   runOp(if (move) "Moving" else "Copying") { p -> FileOps.paste(paths, dest, move, p) }
               }
 
-              fun openArchive(file: File, password: String?, usedSaved: Boolean = false) {
+              fun openArchive(file: File, password: String?) {
                   val tab = tabs.getOrNull(activeIndex)
                   var result: ExtractResult? = null
+                  var tried = 0
+                  var matched = false
                   runOp(
-                      title = if (usedSaved) "Unlocking ${file.name} with saved password" else "Opening ${file.name}",
+                      title = "Opening ${file.name}",
                       after = {
                           val r = result
                           if (r?.dest != null) {
                               tab?.dir = r.dest
-                              if (password != null) PasswordVault.put(file.absolutePath, password)
+                              if (password != null) PasswordVault.add(password)
+                              if (matched) Toast.makeText(context, "Opened with a saved password", Toast.LENGTH_SHORT).show()
                           } else if (r?.wrongPassword == true) {
-                              if (usedSaved) {
-                                  PasswordVault.remove(file.absolutePath)
-                                  Toast.makeText(context, "The saved password no longer works", Toast.LENGTH_SHORT).show()
-                              }
                               PasswordVault.markLocked(file.absolutePath)
-                              archiveWrongPassword = password != null && !usedSaved
+                              if (tried > 0) Toast.makeText(context, "No saved password matched. Enter another password", Toast.LENGTH_LONG).show()
+                              archiveWrongPassword = password != null
                               archivePrompt = file
                           }
                       }
                   ) { p ->
-                      val r = ArchiveSupport.open(context, file, password, p)
+                      if (password != null) p.detail = "Opening with the password..."
+                      var r = ArchiveSupport.open(context, file, password, p)
+                      if (password == null && r.wrongPassword && r.dest == null) {
+                          val saved = PasswordVault.all()
+                          for (pw in saved) {
+                              if (p.cancelled.get()) break
+                              tried++
+                              p.detail = "Opening with saved password ($tried of ${saved.size})..."
+                              val t = ArchiveSupport.open(context, file, pw, p)
+                              if (t.dest != null) {
+                                  r = t
+                                  matched = true
+                                  break
+                              }
+                          }
+                      }
                       result = r
                       r.message ?: ""
                   }
               }
 
-              // Archives open like folders (only the file list is read). A saved password is used first; otherwise they ask.
+              // Archives open like folders (only the file list is read). Saved passwords are tried first; otherwise they ask.
               fun startArchive(file: File) {
-                  val saved = PasswordVault.get(file.absolutePath)
-                  openArchive(file, saved, usedSaved = saved != null)
+                  openArchive(file, null)
               }
 
               // A file opened from another app ("Open with" -> GreyIV / Archive Viewer / Document Viewer)
@@ -4908,7 +4974,7 @@ jobs:
                       }
                       if (f and F_VIDEO != 0) drawVideoBadge(c, tx, ty, box)
                       if (f and F_CBZ != 0) drawTextBadge(c, tx, ty, box, "CBZ")
-                      if (lockedPaths.contains(path)) drawLockBadge(c, tx, ty, box)
+                      if (isLockedArchive(path)) drawLockBadge(c, tx, ty, box)
 
                       // batch numbering: the number of a marked item, shown in a white tag at the top left of its thumbnail
                       val batchNo = batchNumbers[path]
@@ -5113,12 +5179,21 @@ jobs:
                   val m = badgeTextPaint.fontMetrics
                   c.drawText(text, bx + bw / 2f, by + bh / 2f - (m.ascent + m.descent) / 2f, badgeTextPaint)
               }
-              // lock badge at the top right of a thumbnail: an archive that is known to be protected
+              private fun isLockedArchive(path: String): Boolean {
+                  if (path in lockedPaths) return true
+                  val lower = path.lowercase()
+                  if (!(lower.endsWith(".zip") || lower.endsWith(".cbz") || lower.endsWith(".jar"))) return false
+                  val f = File(path)
+                  if (!f.isFile) return false
+                  EncryptedCache.request(f) { post { invalidate() } }
+                  return EncryptedCache.peek(f) == true
+              }
+              // lock badge at the bottom left of a thumbnail: an archive that is encrypted or known to need a password
               private fun drawLockBadge(c: GCanvas, tx: Float, ty: Float, box: Float) {
                   val k = box / dp(42f)
                   val bw = dp(15f) * k
-                  val bx = tx + box - bw - dp(2f) * k
-                  val by = ty + dp(2f) * k
+                  val bx = tx + dp(2f) * k
+                  val by = ty + box - bw - dp(2f) * k
                   fill.style = android.graphics.Paint.Style.FILL
                   fill.color = 0xCC000000.toInt()
                   rect.set(bx, by, bx + bw, by + bw)
